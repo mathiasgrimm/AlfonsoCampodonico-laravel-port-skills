@@ -228,7 +228,8 @@ Each step should compile (`cargo build`) before the next one starts.
 8. **Handlers and routes**: each controller becomes a handler module in
    `src/http/handlers/`; each method an `async fn` whose arguments are extractors.
    Keep every URI, HTTP method, route name and middleware. Resource controllers →
-   `resource!`.
+   `resource!`. A nested resource with `->scoped()` needs `.scope_bindings()`, else one
+   user's URL opens another user's record.
 9. **Middleware**.
 10. **Views**: Inertia pages copy across; Blade → framework templates.
 11. **Jobs, events, listeners, mail, notifications, broadcasting**.
