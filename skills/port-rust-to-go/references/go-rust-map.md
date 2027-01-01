@@ -280,7 +280,6 @@ Required secrets: a Rust `required` section field fails startup for every comman
 
 The same on both: `APP_NAME=Laravel`, `APP_ENV=production`, `APP_DEBUG=false`, `APP_URL=http://localhost`, `SESSION_DRIVER=cookie`, `SESSION_LIFETIME=120` (minutes), `CACHE_STORE=memory`, `LOG_CHANNEL=stderr`, `SERVER_HOST=127.0.0.1`, `SERVER_PORT=8000`, `SERVER_MAX_CONNECTIONS=8192`, `SERVER_SHUTDOWN_TIMEOUT=20s`, `APP_LOCALE=en`.
 
-Porting note: a Go SQLite app's database file sits at `storage/database.sqlite`; the Rust default is `storage/app/database.sqlite`. Set `DATABASE_URL` explicitly or move the file.
 
 ---
 
@@ -1659,7 +1658,7 @@ NOT FOUND in Go (present in Rust):
 
 # C. Data (database, queries, models, relationships, schema, migrations, factories, seeding, pagination, search, redis)
 
-Headline answer to "can the ported app run against the existing production database unchanged?": **yes on PostgreSQL and MySQL** (MariaDB was not tried), provided migration names are kept identical and the target is configured with the source's framework table names. **On SQLite, mostly yes, but timestamp text format differs**, so rows written by the two frameworks sort and compare differently (section 6.2). What the rows hold (sessions, two-factor, queue payloads) is in section D. Neither framework's framework-owned tables are compatible with a **PHP** Laravel database (timestamps instead of unix-int columns; section 9.3).
+Headline answer to "can the ported app run against the existing production database unchanged?": **yes on PostgreSQL and MySQL** (MariaDB was not tried), except for the AI tables (D, section 17), provided migration names are kept identical and the target is configured with the source's framework table names. **On SQLite, mostly yes, but timestamp text format differs**, so rows written by the two frameworks sort and compare differently (section 6.2). What the rows hold (sessions, two-factor, queue payloads) is in section D. Neither framework's framework-owned tables are compatible with a **PHP** Laravel database (timestamps instead of unix-int columns; section 9.3).
 
 ---
 
@@ -2013,7 +2012,7 @@ Consequences on SQLite after a cutover:
 - `ORDER BY created_at` interleaves wrongly: at the same date, `'2026-12-02 ...'` (Go row) sorts before `'2026-12-02T...'` (Rust row) regardless of time, because `' '` (0x20) < `'T'` (0x54).
 - `WHERE created_at > ?` with a Rust-bound value against Go-written rows (and vice versa) compares text, not time.
 - Equality on a timestamp never matches across the two formats.
-- The framework's own tables are hit too (run): to Rust, every Go expiry later the same UTC day has passed. Rust ignores Go's cache locks, runs a delayed Go job at once, and deletes live rows: its automatic pruning empties Go's entries out of `cache`, whatever their `CACHE_PREFIX`, and `auth:prune-tokens --hours=0` deletes valid tokens. Keep the default of 24 hours while Go-written expiries exist. In the other direction nothing is lost: Go keeps expired rows longer and leaves due Rust jobs waiting until the next UTC day.
+- The framework's own tables are hit too (run): in SQL comparisons in Rust, every Go expiry later the same UTC day has passed. Rust ignores Go's cache locks, runs a delayed Go job at once, and deletes live rows: its automatic pruning empties Go's entries out of `cache`, whatever their `CACHE_PREFIX`, and a prune command with less than 24 hours (`auth:prune-tokens --hours=0`) deletes rows too early, valid tokens included. Keep the default of 24 while Go-written rows exist. In the other direction nothing is lost: Go keeps expired rows longer and leaves due Rust jobs waiting until the next UTC day.
 - Options: read columns shared with Go-written history as civil `DateTime` in Rust (space format, no zone; `=` can still miss, because Go trims the zeros that Rust keeps in a fraction); or move the data to PostgreSQL or MySQL first; or rewrite the old values once. A rewrite changes the user's data: it is their decision, tried on a copy first. Never put it in a migration that runs by itself. Postgres/MySQL need nothing.
 
 ### 6.3 Other column formats
@@ -2171,7 +2170,7 @@ Rust macros: `rust:crate/laravel-rust-database-macros/src/tables.rs`.
 | `migrations` | id, migration, batch | yes | yes | yes | names must match |
 | `cache` | key string PK, value mediumText, expiration **timestamp** idx | yes | table yes | table yes | JSON values are read by both, but the password reset, rate limiter and some other framework entries are not. Give the target its own `CACHE_PREFIX`, see D |
 | `cache_locks` | key PK, owner string, expiration timestamp idx | yes | yes | yes | let locks expire |
-| `jobs` | id, queue, payload longText, attempts int default 0, reserved_at timestamp null, available_at timestamp, created_at timestamp, idx(queue, id) | yes | table yes | table yes | the payload format is shared, but default job names are not: drain the queue before cutover, or give the jobs explicit names (D) |
+| `jobs` | id, queue, payload longText, attempts int default 0, reserved_at timestamp null, available_at timestamp, created_at timestamp, idx(queue, id) | yes | table yes | table yes | drain the queue before cutover; what can cross is in D, 10.2 |
 | `failed_jobs` | id, job_id string(36) unique, connection, queue, payload longText, error longText, failed_at timestamp, idx(connection, queue, failed_at) | yes | rows readable | rows readable | `queue:failed` lists them; a retry works only for jobs with a shared name |
 | `job_batches` | id string(36) PK, name null, total_jobs, pending_jobs, failed_jobs, options longText, created_at, cancelled_at null, finished_at null | yes | yes | yes | finish batches before cutover |
 | `job_batch_jobs` | batch_id(36), job_id(36), status(16), PK(batch_id, job_id) | yes | yes | yes | same |
@@ -2300,7 +2299,7 @@ Trap: Go's `{"time": ..}` means an instant; Rust's `{"time": ..}` means a civil 
 
 Shared env: `SEARCH_ENGINE` (`database`, `meilisearch`, `typesense`, `turbopuffer`, `discard`), `SEARCH_QUEUE`, `SEARCH_PREFIX`. Shared commands: `search:index`, `search:import`, `search:delete-index`.
 
-Byte compatibility of documents in an external engine (field names, weight encoding) is not verified, and a switch back needs the old index. Give the target another `SEARCH_PREFIX`, run `search:index` and `search:import`, check the results, then switch. Import once more after the source has stopped. Removing the old index later is the user's call. The `database` engine uses the app tables directly.
+Byte compatibility of documents in an external engine (field names, weight encoding) is not verified, so keep the old index. Once the source's requests and workers have stopped, give the target a new `SEARCH_PREFIX`, run its `search:index` and `search:import` with `SEARCH_QUEUE=false`, and check the results before you start it. Both name the sync job `laravel.search.sync` with different contents, so one app's worker can't run the other's. To go back, rebuild the old index from the current data. Removing an index is the user's call. The `database` engine uses the app tables directly.
 
 Evidence: `go:docs/search.md`, `rust:docs/search.md`.
 
@@ -2378,7 +2377,7 @@ Evidence: `go:docs/redis.md`, `rust:docs/redis.md`.
 | Morph `*_type` values | yes (snake-case default) | yes | `go:docs/model-relationships.md`; `rust:docs/model-relationships.md` |
 | Pagination JSON | identical key sets | identical | `pagination.go` `MarshalJSON`, `cursor.go` `MarshalJSON`; `rust: pagination/mod.rs` |
 | Cursor tokens (int/string keys) | yes | yes | `cursor.go`; `cursor.rs` |
-| Cursor tokens (timestamp keys) | no (`time` vs `timestamp` tag) | no | `cursor.go`; `cursor.rs` |
+| Cursor tokens | only over integer and plain text columns (12.3) | same | `cursor.go`; `cursor.rs` |
 | API JSON key case | Go untagged fields are PascalCase; Rust snake_case | add tags/renames | `go:docs/models.md`; `rust:docs/models.md` |
 | Timestamps in API JSON | same RFC 3339 `Z` minimal fraction | same | `RFC3339Nano`; jiff Display |
 | Decimals in API JSON | string both | string both | `go:src/numeric/numeric.go` `MarshalJSON` |
@@ -2450,14 +2449,15 @@ Both doc trees have the same file per topic (`authentication.md` ... `feature-fl
 | AI conversations (`agent_conversations`, `agent_conversation_messages`) | NO: same table names, other columns | section 17, before the switch | schema run on SQLite and PostgreSQL, rest read |
 | Stored files (local, s3) | YES, except a Rust S3 disk with `AWS_PREFIX`: Go has no such setting | same roots `storage/app/private`, `storage/app/public`; with a prefix, put it in front of every path in Go | read |
 
-**On SQLite** the two write timestamps in different text formats (C, section 6.2). Drain the queues, delayed jobs included. From Go to Rust, don't run `auth:prune-tokens` with less than its default 24 hours while Go-written expiries exist: it deletes valid tokens. Rust's automatic pruning also deletes Go's cache entries on the day they expire, so a switch back finds them gone (run).
+**On SQLite** the two write timestamps in different text formats (C, section 6.2). Drain the queues, delayed jobs included. Rust can delete live rows that Go wrote: read 6.2 before you run a prune command, and expect a switch back to find Go's cache entries gone.
 
 Plan for the switch:
 1. Stop the scheduler and new requests, and let the running requests end.
-2. Let the source's workers empty every queue, delayed and follow-up jobs too. Check that the queues are empty, then stop the workers.
-3. Change the data that the user chose to change (two-factor, AI tables).
-4. Run the target's `migrate:status` and expect nothing pending, except a new AI migration, which you then run with `migrate`.
-5. Start the target with its own `CACHE_PREFIX`.
+2. Let the source's workers empty every queue, delayed and follow-up jobs too. A job that is delayed past the switch never drains, and nobody deletes it: wait for it, move the switch, or let it cross if it's the single named job of 10.2 and the database isn't SQLite. Check that the queues are empty, apart from such a job, then stop the workers.
+3. Convert two-factor if the user chose that. With stored AI conversations, rename the old tables and, on SQLite and PostgreSQL, one index (section 17).
+4. Run the target's `migrate:status` and expect nothing pending, except a new AI migration. Run that one with `migrate`, then convert the history if the user wants that.
+5. With an external search engine, build the target's own index (section 13 in C).
+6. Start the target with its own `CACHE_PREFIX`.
 
 Never run `cache:clear` while the other app's data matters. It ignores the prefix and empties the whole `cache` table or Redis database, with the queues and your own keys that are in the same one. The user needs the old data to go back. Going back has the same limits in the other direction, so tell the user before the switch.
 
@@ -2472,7 +2472,7 @@ insert into two_factor_before_port select id, two_factor from users where two_fa
 ```
 That table holds second factors: the user removes it when they no longer need it. Don't restore it after people have signed in on the target, because used recovery codes would work again and new enrolments would be lost. Convert back with the other direction's code instead.
 
-Try it on a copy of the database first. The examples take an integer `id`. They run in one transaction, which also reads from the writer: one bad row stops them, names the user's id and changes nothing (run on SQLite). Conversion, second run and login were run on all three databases; a second run changes nothing.
+Try it on a copy of the database first. The examples take an integer `id`. They run in one transaction, which also reads from the writer: one bad row stops them, names the user's id and changes nothing (run on SQLite). A second run changes nothing. Conversion, second run and login were run on all three databases.
 
 Go -> Rust, a command in the Rust app (crate `base64`; `laravel::prelude::*` has `with_context`):
 ```rust
@@ -2485,10 +2485,14 @@ db::transaction(async |_| {
     for (id, old) in rows {
         let user = || format!("user {id}");
         let mut stored: serde_json::Value = crypt::decrypt(&old).with_context(user)?;
-        let secret = match &stored["secret"] {
-            serde_json::Value::String(text) => STANDARD.decode(text).with_context(user)?,
-            serde_json::Value::Array(_) => continue, // already converted
-            _ => return Err(std::io::Error::other("unexpected secret")).with_context(user),
+        if serde_json::from_value::<[u8; 20]>(stored["secret"].clone()).is_ok() {
+            continue; // already converted
+        }
+        let secret: Option<[u8; 20]> = stored["secret"]
+            .as_str()
+            .and_then(|text| STANDARD.decode(text).ok()?.try_into().ok());
+        let Some(secret) = secret else {
+            return Err(std::io::Error::other("unexpected secret")).with_context(user);
         };
         stored["secret"] = serde_json::json!(secret);
         let changed = db::table("users")
@@ -2519,20 +2523,23 @@ return db.Transaction(ctx, func(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("user %d: %w", r.ID, err)
 		}
-		if _, ok := stored["secret"].(string); ok {
-			continue // already converted
-		}
-		numbers, ok := stored["secret"].([]any)
-		if !ok {
-			return fmt.Errorf("user %d: unexpected secret", r.ID)
-		}
-		secret := make([]byte, len(numbers))
-		for i, n := range numbers {
-			number, ok := n.(float64)
-			if !ok || number != float64(byte(number)) {
-				return fmt.Errorf("user %d: unexpected secret", r.ID)
+		var secret []byte
+		switch value := stored["secret"].(type) {
+		case string:
+			if text, err := base64.StdEncoding.DecodeString(value); err == nil && len(text) == 20 {
+				continue // already converted
 			}
-			secret[i] = byte(number)
+		case []any:
+			for _, n := range value {
+				number, ok := n.(float64)
+				if !ok || number != float64(byte(number)) {
+					return fmt.Errorf("user %d: unexpected secret", r.ID)
+				}
+				secret = append(secret, byte(number))
+			}
+		}
+		if len(secret) != 20 {
+			return fmt.Errorf("user %d: unexpected secret", r.ID)
 		}
 		stored["secret"] = secret // []byte encodes as base64 text
 		payload, err := crypt.Encrypt(ctx, stored)
@@ -2885,7 +2892,7 @@ Evidence: `go:docs/slack.md`, `go:docs/sms.md`, `rust:docs/slack.md`, `rust:docs
 | queued notification | `laravel.notification.deliver` (`go:src/notifications.go` `JobName`) | per channel: channel `NAME` (`rust:crate/laravel-rust-notifications/src/notification.rs` `NAME`) |
 | SMS | `laravel.sms.deliver` (`go:src/texts.go` `JobName`) | `laravel.sms.deliver.v1` (`.../sms/pending.rs` `NAME`) |
 | Slack notification | `laravel.notification.deliver` | `laravel.slack.deliver.v1` |
-| Slack action | `laravel.slack.action` | not found |
+| Slack action | `laravel.slack.action` | the action's own name |
 | broadcast | `laravel.broadcast.deliver` (`go:src/broadcasting.go` `JobName`) | `laravel.broadcast.deliver.v1` (`rust:crate/laravel-rust-events/src/broadcast.rs` `NAME`) |
 | workflow advance | `laravel.workflow.advance` (`go:src/workflow/advance.go` `JobName`) | `laravel.workflow.advance.v1` |
 | search sync | `laravel.search.sync` | `laravel.search.sync` |
@@ -2988,7 +2995,7 @@ Evidence: `go:docs/queues.md` #creating-jobs, `rust:docs/queues.md` #creating-jo
 
 ### 10.2 Can a job queued by Go be run by Rust? (payload compatibility)
 
-Envelope, same keys on both: `{"version":1,"id","job","data","dispatched_at" (Unix seconds),"debounce_id"?,"chain"?,"batch"?,"group"?,"deduplication_id"?,"trace"?,"context"?,"hidden_context"?}`. Rust adds optional `display_name`. Evidence: `go:src/queue/payload.go` `payload`, `go:src/queue/job.go` `payloadVersion`; `rust:crate/laravel-rust-queue/src/queue/payload.rs` `VERSION`, `Payload`, `run` (rejects `version != 1`).
+Envelope, same core fields on both: `{"version":1,"id","job","data","dispatched_at" (Unix seconds),"debounce_id"?,"chain"?,"batch"?,"group"?,"deduplication_id"?,"trace"?,"context"?,"hidden_context"?}`. Rust adds optional `display_name`. Evidence: `go:src/queue/payload.go` `payload`, `go:src/queue/job.go` `payloadVersion`; `rust:crate/laravel-rust-queue/src/queue/payload.rs` `VERSION`, `Payload`, `run` (rejects `version != 1`).
 
 Inside it, these differ (read): a chain step is `{"job":{..}}` in Go and the job's own fields in Rust, `unique.ttl` is nanoseconds in Go and a struct in Rust, batch callbacks are `{"id","job","data"}` in Go and `{"callback","data"}` in Rust, and what follows a batch is `next` in Go and `continuation` in Rust.
 
@@ -3003,7 +3010,7 @@ What differs, and must be pinned for a job to cross:
 4. `context` / `hidden_context`: same keys, written by each framework's log context; an unknown shape fails the job in Go ("the context of the job .. couldn't be read", `go:src/queue/payload.go` restore).
 5. Framework jobs never cross (section 7.4). Queued listeners never cross by default (section 11).
 
-Answer: yes only for a single user job whose name and fields are pinned identically, also delayed or in a batch without callbacks (run; not with a `context`). Drain everything else, named or not: chains, batches with callbacks, unique jobs. Unique jobs need the same default cache store for all dispatchers and workers, so don't run both apps' workers side by side.
+Answer: yes only for a single user job whose name and fields are pinned identically, also delayed or in a batch without callbacks (run; not with a `context`). Drain everything else, named or not: chains, batches with callbacks, unique jobs.
 
 ---
 
@@ -3148,7 +3155,7 @@ Evidence: `go:docs/feature-flags.md` #defining-features, #listing-your-features,
 
 Same providers, tiers and env (`AI_PROVIDER`, `ANTHROPIC_API_KEY`, ..). Go `ai.Prompt("..").Instructions("..").Run(r)`, `ai.Agent("name")` values; Rust `ai::prompt("..").await?`, `ai::agent("instructions")`, `#[ai::agent(..)]`, with the `ai` Cargo feature (the version is 0.7; the `version = "1"` in rust:docs/ai.md doesn't exist).
 
-**Stored conversations don't cross.** Go `ai.CreateTables` and Rust `laravel::ai::tables!()` make tables with the same two names and different columns (9.2 in section C), and neither side can set another name. With the same migration name, `migrate:status` shows nothing pending and the first stored conversation fails, so give the target's migration a new name. The user decides, on a copy first: rename the old tables and start with empty ones, so the history stays readable with your own queries, or also convert the rows. Never drop them.
+**Stored conversations don't cross.** Go `ai.CreateTables` and Rust `laravel::ai::tables!()` make tables with the same two names and different columns (9.2 in section C), and neither side can set another name. With the same migration name, `migrate:status` shows nothing pending and the first stored conversation fails, so give the target's migration a new name. The user decides, on a copy first: rename the old tables and start with empty ones, so the history stays readable with your own queries, or also convert the rows after the new migration has run. Never drop them.
 
 A renamed table keeps its index names, and on SQLite and PostgreSQL the target's migration then fails on `agent_conversations_updated_at_index`. Rename that one too, with the source stopped (run in both directions on both databases):
 ```sql
@@ -3245,7 +3252,7 @@ To switch back, undo it: the target's tables get another name, the old ones get 
 | Cache values (JSON) | readable if shapes match | same | go:src/cache/cache.go `checkDecodes`, `decodeError`; rust:crate/laravel-rust-cache/src/cache/repository.rs `decode` |
 | Flexible-cache created key | same | same | go:src/cache/cache.go `flexibleCreated`; rust:crate/laravel-rust-cache/src/cache/repository.rs `flexible_created_key` |
 | Queue tables / Redis key layout | same | same | go:src/queue/migration.go `CreateTables`, go:src/queue/redisqueue/redisqueue.go; rust:docs/queues.md #the-jobs-table, rust:crate/laravel-rust-queue/src/queue/redis.rs |
-| Job envelope (version 1) | same keys; chains, callbacks and `unique` differ inside (10.2) | same | go:src/queue/payload.go `payload`; rust:crate/laravel-rust-queue/src/queue/payload.rs `VERSION`, `Payload` |
+| Job envelope (version 1) | same core fields; chains, callbacks and `unique` differ (10.2) | same | go:src/queue/payload.go `payload`; rust:crate/laravel-rust-queue/src/queue/payload.rs `VERSION`, `Payload` |
 | User job names | different defaults; pin with `JobName`/`#[job(name)]` | same | go:src/queue/job.go `define`, `defaultName`; rust:docs/queues.md #job-names |
 | User job `data` field names | `PodcastID` vs `podcast_id` by default | same | go:docs/queues.md #job-names; rust:docs/queues.md #job-names |
 | Framework jobs (mail, SMS, broadcast, notification, workflow advance) | NOT runnable (name `.v1` suffix etc.) | NOT runnable | go:src/mailers.go `JobName`, go:src/texts.go `JobName`, go:src/broadcasting.go `JobName`, go:src/workflow/advance.go `JobName`; rust names via grep (section 7.4) |

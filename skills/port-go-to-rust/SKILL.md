@@ -130,7 +130,8 @@ Each step compiles (`cargo build`, `cargo clippy`) before the next.
    tables have the same schema and the two skeletons name those migrations alike, so a Go
    database needs nothing new, AI tables aside, as long as every name that Go already ran
    exists in Rust. If the Go app renamed one of those tables, follow "Configured table names" in the map.
-   On a copy of the production database, `migrate:status` must show nothing pending.
+   On a copy of the production database, `migrate:status` must show nothing
+   pending, except a new AI migration.
 3. **Models**: Go structs with `model:` tags → `#[model]` structs. Nullable pointer
    fields → `Option<T>`. JSON tags → serde attributes with the **same keys**.
 4. **Factories and seeders.**
@@ -286,8 +287,7 @@ section D says which, with the details and a plan for the switch.
     advance), queued listeners, chains, batches with callbacks and unique jobs, named or not.
     **Stop new requests, then drain the queues**, delayed jobs included. Only a single user job,
     delayed or in a batch without callbacks, crosses, and only if both sides pin the same job name
-    (`JobName()` / `#[job(name = ..)]`) and the same data field names (json tags / serde renames);
-    the others end in `failed_jobs`.
+    (`JobName()` / `#[job(name = ..)]`) and the same data field names (json tags / serde renames).
   - Cursor-pagination cursors, except over integer and plain text columns.
   - Schedule overlap locks (different hash inputs): never run both schedulers at once.
 - **SQLite only:** Go stores timestamps as `2006-01-02 15:04:05.999999999`, Rust as
@@ -295,8 +295,8 @@ section D says which, with the details and a plan for the switch.
   a table, `ORDER BY`, `>` and `=` on those columns are wrong. The map's section C, 6.2 has
   the options. Rewriting the old values is one of them: the user decides, on a copy first,
   and it never goes into a migration that runs by itself. Rust also deletes live rows that Go
-  wrote: don't run `auth:prune-tokens` with less than the default 24 hours while Go's expiries
-  exist, and expect a switch back to find Go's cache entries gone. Postgres and MySQL are
+  wrote: don't run a prune command with less than the default 24 hours while Go's rows exist,
+  and expect a switch back to find Go's cache entries gone. Postgres and MySQL are
   unaffected.
 
 ## Translation habits

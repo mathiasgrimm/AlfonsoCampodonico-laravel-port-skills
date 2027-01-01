@@ -139,7 +139,7 @@ Each step builds (`go build ./...`, `go vet ./...`) before the next.
    those migrations alike, so a Rust database needs nothing new, AI tables aside, as long as
    every name that Rust already ran exists in Go. If the Rust app renamed one of those tables, set the same
    name in Go's config. On a copy of the production database, `migrate:status` must show
-   nothing pending.
+   nothing pending, except a new AI migration.
 3. **Models**: `#[model]` structs → plain structs with `model:` tags. `Option<T>` →
    pointer or nullable types. Serde renames and skips → `json` tags with the **same
    keys**.
@@ -224,10 +224,11 @@ Verified against both frameworks; details and evidence are in `references/go-rus
   `*db.NotFoundError`, so check `db.IsNotFound(err)` where Rust matched on `None`. Reproduce
   Rust's body in `Errors.Render` if clients depend on it.
 - **Input is looser in Go.** A missing field gets its zero value instead of Rust's 422
-  "The X field is required."; add `rule.Required` to every body field Rust declared
-  non-`Option` and every query parameter without a fallback (Rust answered 400). Rust query
-  fields with `#[default]`, `#[serde(default)]`, `Option` or `Sometimes` were lenient: preset the
-  value in the struct and read it with `r.QueryInto`. Go never answers 415 for a non-JSON body.
+  "The X field is required."; add `rule.Required` where Rust rejected a missing
+  field (422 in a body, 400 in a query string), so not on one with `Option`, `Sometimes`,
+  `#[default]` or `#[serde(default)]`. Query fields with such a fallback also ignored an
+  invalid value: preset the default in the struct and read it with `r.QueryInto`. Go never
+  answers 415 for a non-JSON body.
   Authorization on input structs
   is optional in Go: port each `authorize(..)` to an `Authorize(r) error` method, or the
   check silently disappears.
@@ -297,8 +298,7 @@ section D says which, with the details and a plan for the switch.
     advance), queued listeners, chains, batches with callbacks and unique jobs, named or not.
     **Stop new requests, then drain the queues**, delayed jobs included. Only a single user job,
     delayed or in a batch without callbacks, crosses, and only if both sides pin the same job name
-    (`JobName()` / `#[job(name = ..)]`) and the same data field names (json tags / serde renames);
-    the others end in `failed_jobs`.
+    (`JobName()` / `#[job(name = ..)]`) and the same data field names (json tags / serde renames).
   - Cursor-pagination cursors, except over integer and plain text columns.
   - Schedule overlap locks (different hash inputs): never run both schedulers at once.
 - **SQLite only:** Go stores timestamps as `2006-01-02 15:04:05.999999999`, Rust as
