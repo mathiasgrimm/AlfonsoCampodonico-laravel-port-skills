@@ -23,6 +23,7 @@ import (
 	"strings"
 	"testing"
 
+	"go.laravel.com/config"
 	"go.laravel.com/laraveltest"
 
 	"app/bootstrap"
@@ -68,11 +69,13 @@ func TestReplay(t *testing.T) {
 		// The app must list sqlite.Driver in bootstrap/app.go for this URL to work.
 		"DATABASE_URL": "sqlite://" + database,
 		// Blank, or the app's .env could send reads and writes to its real database.
+		"DB_CONNECTION":    "",
 		"DB_WRITE_URL":     "",
 		"DB_READ_HOSTS":    "",
 		"CACHE_STORE":      "memory",
 		"SESSION_DRIVER":   "memory",
 		"QUEUE_CONNECTION": "sync",
+		"MAIL_MAILER":      "log",
 	}
 	for _, pair := range strings.Split(os.Getenv("PARITY_GO_ENV"), ",") {
 		if k, v, ok := strings.Cut(pair, "="); ok {
@@ -81,6 +84,7 @@ func TestReplay(t *testing.T) {
 	}
 
 	client := laraveltest.New(t, bootstrap.Options(), laraveltest.Env(env))
+	mustUseCopy(t, config.From(client.Context()).Database, env)
 
 	var requests []replayRequest
 	mustReadJSON(t, filepath.Join(dir, "requests.json"), &requests)
@@ -142,6 +146,19 @@ func TestReplay(t *testing.T) {
 	}
 	if err := os.WriteFile(filepath.Join(dir, "go.json"), encoded, 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// mustUseCopy stops before the first request if code in the app, such as Configure, chose another
+// database than env. It reads the config only: opening a SQLite file can already change it.
+func mustUseCopy(t *testing.T, databases config.Database, env map[string]string) {
+	t.Helper()
+	used := databases.Connection
+	if databases.Default != "" {
+		used = databases.Connections[databases.Default]
+	}
+	if used.URL != env["DATABASE_URL"] || used.WriteURL != env["DB_WRITE_URL"] || strings.Join(used.ReadHosts, ",") != env["DB_READ_HOSTS"] {
+		t.Fatalf("the app's default database isn't %s: its code sets another URL, WriteURL or ReadHosts", env["DATABASE_URL"])
 	}
 }
 
