@@ -2485,7 +2485,7 @@ pub async fn show(post: Post) -> Page { inertia::render("Posts/Show", props! { p
 // second param of same type: request.model::<User>("friend").await?
 redirect!(posts::show, &post); route!(blog::show, &post)?;
 ```
-- **Gotchas:** as in PHP, a child with a custom key (`{post:slug}`) is scoped to its parent by default, and a child bound by id only with `scope_bindings()`. A scoped pair with no relationship between the models answers 500: add the relationship or call `.without_scoped_bindings()`.
+- **Gotchas:** as in PHP, a child with a custom key (`{post:slug}`) is scoped to its parent by default, and a child bound by id only with `scope_bindings()`. PHP's `->scoped()` on a nested resource scopes a plain `{post}` too: port it as `resource!(users::posts).scope_bindings()`, else the child is found without its parent (run). A scoped pair with no relationship between the models answers 500: add the relationship or call `.without_scoped_bindings()`.
 
 ## Relationships: declaring  (docs: model-relationships.md)
 ```php
