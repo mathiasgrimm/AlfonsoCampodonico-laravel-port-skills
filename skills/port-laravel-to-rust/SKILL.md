@@ -273,7 +273,8 @@ Each step should compile (`cargo build`) before the next one starts.
      Set `PARITY_ENV` to point the PHP app at its copy of the database (`DB_DATABASE`, and
      `DB_HOST` on a server; without them the script stops), and `PARITY_AUTH_SCHEME` for the
      token prefix. The scripts don't redirect extra connections that the app configures in
-     code: point those at a copy first.
+     code: point those at a copy first. They don't redirect file disks and calls to other
+     services either: fake them or leave those requests out.
   4. Copy `scripts/parity/replay_test.rs` to the app's `tests/parity.rs` unchanged and
      run `PARITY_DIR=... PARITY_APP_KEY=... PARITY_RUST_ENV="K=V,..." cargo test --test parity`.
      It writes `rust.json`.

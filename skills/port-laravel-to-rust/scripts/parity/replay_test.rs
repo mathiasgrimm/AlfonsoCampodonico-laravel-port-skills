@@ -44,6 +44,8 @@ fn parity_app() -> Application {
         ("SESSION_DRIVER".into(), "memory".into()),
         ("QUEUE_CONNECTION".into(), "sync".into()),
         ("MAIL_MAILER".into(), "log".into()),
+        ("SMS_SENDER".into(), "log".into()),
+        ("BROADCAST_CONNECTION".into(), "discard".into()),
     ];
     for pair in std::env::var("PARITY_RUST_ENV").unwrap_or_default().split(',') {
         if let Some((key, value)) = pair.split_once('=') {

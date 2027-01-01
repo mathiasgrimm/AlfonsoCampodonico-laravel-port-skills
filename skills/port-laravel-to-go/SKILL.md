@@ -287,7 +287,8 @@ Each step should build (`go build ./...`, `go vet ./...`) before the next one st
   4. Copy `scripts/parity/replay_test.go` to `tests/parity/replay_test.go` unchanged and
      run `PARITY_DIR=... PARITY_APP_KEY=... PARITY_GO_ENV="DB_TIME_PRECISION=0,..." go test ./tests/parity -run Replay -count=1`.
      It writes `go.json`. It redirects only the default database: point any other
-     connection that the app's code configures at a copy first, in PHP too.
+     connection that the app's code configures at a copy first, in PHP too. File disks and
+     calls to other services aren't redirected either: fake them or leave those requests out.
   5. Run `python3 -I scripts/parity/compare.py php.json go.json --mask ...` and fix every
      `STATUS`/`TYPE`/`BODY`/`BYTES-ONLY` line until it reports 0.
 

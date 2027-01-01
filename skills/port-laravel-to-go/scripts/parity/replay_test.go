@@ -69,13 +69,15 @@ func TestReplay(t *testing.T) {
 		// The app must list sqlite.Driver in bootstrap/app.go for this URL to work.
 		"DATABASE_URL": "sqlite://" + database,
 		// Blank, or the app's .env could send reads and writes to its real database.
-		"DB_CONNECTION":    "",
-		"DB_WRITE_URL":     "",
-		"DB_READ_HOSTS":    "",
-		"CACHE_STORE":      "memory",
-		"SESSION_DRIVER":   "memory",
-		"QUEUE_CONNECTION": "sync",
-		"MAIL_MAILER":      "log",
+		"DB_CONNECTION":        "",
+		"DB_WRITE_URL":         "",
+		"DB_READ_HOSTS":        "",
+		"CACHE_STORE":          "memory",
+		"SESSION_DRIVER":       "memory",
+		"QUEUE_CONNECTION":     "sync",
+		"MAIL_MAILER":          "log",
+		"SMS_SENDER":           "log",
+		"BROADCAST_CONNECTION": "discard",
 	}
 	for _, pair := range strings.Split(os.Getenv("PARITY_GO_ENV"), ",") {
 		if k, v, ok := strings.Cut(pair, "="); ok {

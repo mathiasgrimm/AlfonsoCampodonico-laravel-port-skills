@@ -8,7 +8,7 @@
 // Env:
 //   PARITY_AUTH_SCHEME  prefix for the Authorization header (default "Bearer"; RealWorld uses "Token")
 //   PARITY_ENV          comma-separated KEY=VALUE pairs applied before boot, e.g.
-//                       "DB_CONNECTION=sqlite,DB_DATABASE=/abs/php.sqlite,CACHE_STORE=array".
+//                       "DB_CONNECTION=sqlite,DB_DATABASE=/abs/php.sqlite".
 //                       DB_DATABASE is required, and DB_HOST too if it's on a server.
 // Point the PHP app at a COPY of the fixture database; the port's replay gets its own copy.
 // It stops before the first request if the app would use another database.

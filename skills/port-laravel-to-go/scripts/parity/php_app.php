@@ -8,9 +8,14 @@ $env = [
     'APP_DEBUG' => 'false',
     'LOG_CHANNEL' => 'stderr',
     'SESSION_DRIVER' => 'array',
-    // No jobs on the live queue, no mail to real people.
+    // No jobs on the live queue, no mail or broadcasts to real people, no writes to the live
+    // cache. Laravel 10 and older read CACHE_DRIVER and BROADCAST_DRIVER.
     'QUEUE_CONNECTION' => 'sync',
     'MAIL_MAILER' => 'array',
+    'BROADCAST_CONNECTION' => 'log',
+    'BROADCAST_DRIVER' => 'log',
+    'CACHE_STORE' => 'array',
+    'CACHE_DRIVER' => 'array',
     // A URL beats DB_DATABASE. Laravel 10 and older read DATABASE_URL.
     'DB_URL' => '',
     'DATABASE_URL' => '',
