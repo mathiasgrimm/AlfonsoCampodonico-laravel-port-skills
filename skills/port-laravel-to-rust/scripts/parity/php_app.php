@@ -26,6 +26,11 @@ foreach (array_filter(explode(',', getenv('PARITY_ENV') ?: '')) as $pair) {
     [$k, $v] = explode('=', $pair, 2) + [1 => ''];
     $env[trim($k)] = $v;
 }
+// Before the app loads: a provider can already write while it boots.
+if (($env['DB_DATABASE'] ?? '') === '') {
+    fwrite(STDERR, "PARITY_ENV must set DB_DATABASE to a copy of the database.\n");
+    exit(1);
+}
 // Laravel reads $_SERVER and $_ENV before getenv().
 foreach ($env as $k => $v) {
     putenv("$k=$v");
@@ -44,6 +49,12 @@ function bootOnCopy($app, $request, array $env)
     $kernel = $app->make(Illuminate\Contracts\Http\Kernel::class);
     $kernel->bootstrap();
     $db = $app->make('db')->connection();
+    // getConfig() shows only the write side of a split connection.
+    $config = $app->make('config')->get('database.connections.' . $db->getConfig('name'));
+    if (isset($config['read']) || isset($config['write'])) {
+        fwrite(STDERR, "The app's database connection has a read or write block: remove it from config/database.php in a copy of the app.\n");
+        exit(1);
+    }
     foreach (['database' => 'DB_DATABASE', 'host' => 'DB_HOST', 'port' => 'DB_PORT', 'unix_socket' => 'DB_SOCKET'] as $key => $name) {
         $used = implode(',', (array) ($db->getConfig("connect_via_$key") ?? $db->getConfig($key)));
         $wanted = $env[$name] ?? '';

@@ -26,7 +26,7 @@ return new class {
 
     public function make() { return $this; }
     public function instance() {}
-    public function bootstrap() {}
+    public function bootstrap() { fwrite(STDERR, 'booted'); }
     public function connection() { return $this; }
     public function getConfig($key) { return $key === 'database' ? '/copy.sqlite' : null; }
     public function handle($content) { $this->content = $content; $this->headers = $this; return $this; }
@@ -70,6 +70,7 @@ class ReplayPhpTest(unittest.TestCase):
         run = self.replay("{}", "")
         self.assertEqual((run.returncode, run.stdout), (1, ""))
         self.assertIn("DB_DATABASE", run.stderr)
+        self.assertNotIn("booted", run.stderr)
 
 
 if __name__ == "__main__":
