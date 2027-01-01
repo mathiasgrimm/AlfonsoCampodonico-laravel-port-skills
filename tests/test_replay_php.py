@@ -27,7 +27,8 @@ return new class {
     public function make() { return $this; }
     public function bootstrap() {}
     public function connection() { return $this; }
-    public function getDatabaseName() { return '/real.sqlite'; }
+    public function getDatabaseName() { return '/copy.sqlite'; }
+    public function getConfig() { return null; }
     public function handle($content) { $this->content = $content; $this->headers = $this; return $this; }
     public function get() { return 'application/json'; }
     public function getStatusCode() { return 200; }
@@ -40,7 +41,7 @@ return new class {
 # In CI a missing PHP has to fail.
 @unittest.skipUnless(shutil.which("php") or "CI" in os.environ, "needs php")
 class ReplayPhpTest(unittest.TestCase):
-    def replay(self, body, env):
+    def replay(self, body, parity_env):
         with tempfile.TemporaryDirectory() as temp:
             for path, content in {
                 "vendor/autoload.php": AUTOLOAD,
@@ -51,18 +52,24 @@ class ReplayPhpTest(unittest.TestCase):
                 Path(temp, path).write_text(content)
             return subprocess.run(
                 ["php", "-d", "display_errors=stderr", REPLAY, temp, Path(temp, "requests.json")],
-                capture_output=True, text=True, env={**os.environ, **env},
+                capture_output=True, text=True,
+                env={"PATH": os.environ["PATH"], "PARITY_ENV": parity_env},
             )
 
     def test_body_is_sent_as_recorded(self):
         body = '{"empty":{},"nested":{"list":[],"object":{}},"price":10.0,"path":"a/é"}'
-        run = self.replay(body, {})
+        run = self.replay(body, "DB_DATABASE=/copy.sqlite")
         self.assertEqual(json.loads(run.stdout)[0]["body"], body)
 
     def test_another_database_than_the_copy_is_refused(self):
-        run = self.replay("{}", {"PARITY_ENV": "DB_DATABASE=/copy.sqlite"})
+        run = self.replay("{}", "DB_DATABASE=/other.sqlite")
         self.assertEqual((run.returncode, run.stdout), (1, ""))
-        self.assertIn("/real.sqlite", run.stderr)
+        self.assertIn("/copy.sqlite", run.stderr)
+
+    def test_a_missing_database_is_refused(self):
+        run = self.replay("{}", "")
+        self.assertEqual((run.returncode, run.stdout), (1, ""))
+        self.assertIn("DB_DATABASE", run.stderr)
 
 
 if __name__ == "__main__":

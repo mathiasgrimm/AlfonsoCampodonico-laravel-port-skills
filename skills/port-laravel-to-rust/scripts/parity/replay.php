@@ -8,44 +8,19 @@
 // Env:
 //   PARITY_AUTH_SCHEME  prefix for the Authorization header (default "Bearer"; RealWorld uses "Token")
 //   PARITY_ENV          comma-separated KEY=VALUE pairs applied before boot, e.g.
-//                       "DB_CONNECTION=sqlite,DB_DATABASE=/abs/php.sqlite,CACHE_STORE=array"
+//                       "DB_CONNECTION=sqlite,DB_DATABASE=/abs/php.sqlite,CACHE_STORE=array".
+//                       DB_DATABASE is required, and DB_HOST too if it's on a server.
 // Point the PHP app at a COPY of the fixture database; the port's replay gets its own copy.
-// With DB_DATABASE set, it stops before the first request if the app would use another database.
+// It stops before the first request if the app would use another database.
 
 [$_, $appDir, $requestsFile] = $argv;
 $tokensFile = $argv[3] ?? null;
 
-foreach (array_filter(explode(',', getenv('PARITY_ENV') ?: '')) as $pair) {
-    putenv($pair);
-}
-// A cached config would ignore every variable above.
-putenv('APP_CONFIG_CACHE=' . __DIR__ . '/no-cached-config.php');
-$defaults = ['APP_DEBUG=false', 'LOG_CHANNEL=stderr', 'SESSION_DRIVER=array'];
-// A DB_URL in .env would beat DB_DATABASE.
-if (getenv('DB_DATABASE') !== false) $defaults[] = 'DB_URL=';
-foreach ($defaults as $default) {
-    [$k] = explode('=', $default, 2);
-    if (getenv($k) === false) putenv($default);
-}
-
-require "$appDir/vendor/autoload.php";
-// Newer PHP deprecations inside the first session start can kill a request; load it early.
-@class_exists(Illuminate\Session\ArraySessionHandler::class);
-error_reporting(E_ALL & ~E_DEPRECATED);
+require __DIR__ . '/php_app.php';
 
 $scheme = getenv('PARITY_AUTH_SCHEME') ?: 'Bearer';
 $tokens = $tokensFile ? json_decode(file_get_contents($tokensFile), true) : [];
 $sub = fn (string $s) => preg_replace_callback('/\{token:([^}]+)\}/', fn ($m) => $tokens[$m[1]], $s);
-
-if (($copy = getenv('DB_DATABASE')) !== false) {
-    $app = require "$appDir/bootstrap/app.php";
-    $app->make(Illuminate\Contracts\Http\Kernel::class)->bootstrap();
-    $actual = $app->make('db')->connection()->getDatabaseName();
-    if ($actual !== $copy) {
-        fwrite(STDERR, "The app uses the database $actual, not DB_DATABASE=$copy\n");
-        exit(1);
-    }
-}
 
 $out = [];
 // Decoded as objects: with arrays, an empty {} in a body would be sent as [].
