@@ -19,10 +19,11 @@ URIs are compared with a leading slash. PHP middleware like `Authenticate:api` c
 Catch-alls are shown as `{*name}` and fallback routes as `{fallback}`.
 The JSON can't tell these apart, so check them by hand:
   - PHP lists a catch-all as plain `{name}`, so against PHP it equals an ordinary parameter.
-  - Go lists its fallback as `{fallback...}`, the same as a catch-all you named `fallback`;
-    Rust lists its fallback as `{fallback}`, the same as a parameter you named `fallback`.
-Against PHP, `Route::any` (every verb, with or without QUERY) equals `ANY`, and
-`{fallbackPlaceholder}` equals `{fallback}`.
+  - Go lists its fallback as `GET {fallback...}`, the same as a GET catch-all you named `fallback`;
+    Rust lists its fallback as `GET {fallback}`, the same as a GET parameter you named `fallback`.
+PHP's `Route::any` (every verb, with or without QUERY) equals `ANY`, and its
+`{fallbackPlaceholder}` equals `{fallback}`. Go's `Any` also answers QUERY, Rust v0.7.0's `any`
+doesn't: a NOTE line lists those routes, without changing the exit code.
 Go lists `/up`; Rust doesn't. Rust always lists `/_workflow/resume`. PHP lists package routes.
 """
 import json
@@ -45,7 +46,7 @@ def methods(r):
     m = m if isinstance(m, list) else str(m).split("|")
     if not m:
         return "ANY"  # Go lists catch-all routes with an empty method list
-    if php and set(m) - {"QUERY"} == PHP_VERBS:
+    if php and "method" in r and set(m) - {"QUERY"} == PHP_VERBS:
         return "ANY"
     return "|".join(x for x in m if x != "HEAD") or "HEAD"
 
@@ -59,7 +60,9 @@ def short(name):
 
 def uri(r):
     # Go writes catch-alls as {name...} and its fallback as {fallback...}; Rust {*name} and {fallback}.
-    path = "/" + str(r.get("uri", "")).lstrip("/").replace("{fallback...}", "{fallback}")
+    path = "/" + str(r.get("uri", "")).lstrip("/")
+    if methods(r) == "GET":  # both frameworks' own fallback is GET and HEAD only
+        path = path.replace("{fallback...}", "{fallback}")
     path = re.sub(r"\{(\w+)\.\.\.\}", r"{*\1}", path)
     if php:
         path = path.replace("{*", "{").replace("{fallbackPlaceholder}", "{fallback}")
@@ -127,5 +130,7 @@ for k in sorted(set(src) & set(dst)):
             print(f"MIDDLEWARE {k[0]} {k[1]}{k[2]}: source {a} port {b}")
         if (source.get("name") or "") != (port.get("name") or ""):
             print(f"NAME {k[0]} {k[1]}{k[2]}: source {source.get('name') or '-'} port {port.get('name') or '-'}")
+        if "QUERY" in str(source.get("method")) and port.get("methods") == ["ANY"]:
+            print(f"NOTE {k[0]} {k[1]}{k[2]}: PHP also answers QUERY here, Rust's `any` may not")
 print(f"{len(src_rows)} source routes, {len(dst_rows)} port routes, {len(missing)} missing, {len(extra)} extra")
 sys.exit(1 if missing or extra else 0)
