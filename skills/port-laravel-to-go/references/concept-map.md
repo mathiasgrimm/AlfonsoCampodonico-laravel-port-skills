@@ -1,6 +1,6 @@
 # Laravel PHP → Laravel for Go: concept map
 
-Reference for porting Laravel PHP apps to Laravel for Go. Built from framework commit `e149f59` ("Add local PostgreSQL guidance to installation guide"), module `go.laravel.com v0.1.0`, all 68 files in `docs/`, the source, and the app skeleton (`go 1.27`, `require go.laravel.com v0.1.0`). Treat this as an index: confirm details in the installed version's docs (`.agents/skills/writing-laravel-go-apps/scripts/docs-path.sh` in the app prints `go list -m -f '{{.Dir}}/docs' go.laravel.com`). Every Go name below is copied from the docs or source; anything absent is marked **NOT FOUND in docs** (or "source only: <path>"). When in doubt, open the doc named in each section header.
+Reference for porting Laravel PHP apps to Laravel for Go. Checked against `go.laravel.com v0.7.0`: its `docs/`, its source, and the app skeleton (`go 1.27`, `require go.laravel.com v0.7.0`). Treat this as an index: confirm details in the installed version's docs (`.agents/skills/writing-laravel-go-apps/scripts/docs-path.sh` in the app prints `go list -m -f '{{.Dir}}/docs' go.laravel.com`). Every Go name below is copied from the docs or source; anything absent is marked **NOT FOUND in docs** (or "source only: <path>"). When in doubt, open the doc named in each section header.
 
 Conventions: `php` block = Laravel idiom, `go` block = framework equivalent. **Files** = where code lives in the Go app. **Gotchas** = deliberate differences.
 
@@ -16,10 +16,10 @@ Also read "Addenda from the Go trial port" at the end of this file: facts a real
 - **Config.** No `config/*.php`, no `config('a.b')`. Typed `*config.Config` (from env + `Options.Configure`), read via `config.From(ctx)`.
 - **Routing.** Named routes exist but are opt-in: `.Name("users.show")` (resources auto-name). Model binding is explicit in the handler (`model.FromRoute[T](r, "post")`). Middleware are struct values with fields, not string aliases.
 - **Validation.** No FormRequest class: the input struct is the request, with a `Rules()` method using `validation.For` + `rule.Field(&f.X, ...)`; `r.Validate[T]()` binds and validates. Messages and the 422 body match Laravel's English wording and shape.
-- **Models.** Plain structs with an `ID` field; generic query functions under `go.laravel.com/model`. No `$fillable`/`$guarded`, accessors/mutators, global scopes, observers, or model-level soft deletes.
-- **Migrations are forward-only** (`db.Migration{Name, Run}`; no `down`, no `migrate:rollback`). The `migrations` table is identical to PHP's.
+- **Models.** Plain structs with an `ID` field and an embedded `model.Model`; generic query functions under `go.laravel.com/model`. No `$fillable`/`$guarded`, accessors/mutators, global scopes, observers, or model-level soft deletes.
+- **Migrations are forward-only** (`db.Migration{Name, Run}`; no `down`, no `migrate:rollback`). The `migrations` table is identical to PHP's, so names carry over. **On an existing PHP database the skeleton's own sessions, cache and jobs migrations still run, and fail on PHP's tables:** see [Existing PHP database](#existing-php-database).
 - **Generators:** only `make:command`, `make:job`, `make:migration`.
-- **Wire formats differ from PHP** for sessions, cache values, queue payloads, framework tables and remember cookies. Encryption (`APP_KEY` payloads), cookie encryption, bcrypt hashes, validation messages, and 401/403/422 JSON bodies are compatible. See [Parity traps](#parity-traps).
+- **Wire formats differ from PHP** for sessions, cache values, queue payloads, framework tables and remember cookies. Encryption (`APP_KEY` payloads), cookie encryption, bcrypt hashes, validation messages, and 401/403/422 JSON bodies are compatible. A CSRF failure is a 403, not a 419. See [Parity traps](#parity-traps).
 
 ## Table of contents
 
@@ -38,7 +38,8 @@ Also read "Addenda from the Go trial port" at the end of this file: facts a real
   - [Dates & time](#dates--time--docs-timemd)
   - [URL generation](#url-generation--docs-urlsmd)
   - [Head / meta](#head--meta--docs-headmd)
-  - [Maintenance mode](#maintenance-mode--docs-not-found-in-docs-source-maintenancego-middlewaremaintenancego-internalmaintenance)
+  - [Localization](#localization--docs-localizationmd)
+  - [Maintenance mode](#maintenance-mode)
   - [Development workflow](#development-workflow--docs-developmentmd-installationmd)
   - [Deployment](#deployment--docs-deploymentmd-installationmd)
   - [Documentation index](#documentation-index--docs-documentationmd-developmentmd)
@@ -80,6 +81,7 @@ Also read "Addenda from the Go trial port" at the end of this file: facts a real
   - [Database: connections, raw queries, transactions](#database-connections-raw-queries-transactions--docs-databasemd)
   - [Query builder](#query-builder--docs-queriesmd)
   - [Migrations](#migrations--docs-migrationsmd)
+  - [Existing PHP database](#existing-php-database)
   - [Schema builder](#schema-builder--docs-schemamd)
   - [Seeders](#seeders--docs-seedingmd)
   - [Factories](#factories--docs-factoriesmd)
@@ -87,6 +89,8 @@ Also read "Addenda from the Go trial port" at the end of this file: facts a real
   - [Testing (data, HTTP client, auth, time)](#testing-data-http-client-auth-time--docs-testingmd-factoriesmd)
 - **[Auth & I/O](#part-auth--io)**
   - [Authentication](#authentication--docs-authenticationmd)
+  - [API tokens (Sanctum)](#api-tokens-sanctum--docs-api-authenticationmd)
+  - [Two-factor authentication (Fortify)](#two-factor-authentication-fortify--docs-two-factor-authenticationmd)
   - [Authorization](#authorization--docs-authorizationmd)
   - [Password reset](#password-reset--docs-passwordsmd)
   - [Email verification](#email-verification--docs-verificationmd)
@@ -113,6 +117,7 @@ Also read "Addenda from the Go trial port" at the end of this file: facts a real
   - [Mail](#mail--docs-mailmd)
   - [SMS](#sms--docs-smsmd)
   - [Slack](#slack--docs-slackmd)
+  - [AI SDK (laravel/ai)](#ai-sdk-laravelai--docs-aimd)
   - [Task scheduling](#task-scheduling--docs-schedulingmd)
 - **[Parity traps](#parity-traps)**
   - [Parity notes (HTTP)](#parity-notes-http)
@@ -187,7 +192,7 @@ func Options() laravel.Options {
 	}
 }
 ```
-- `laravel.Options` fields (source: laravel.go `type Options struct`): `Config *config.Config`, `Configure func(cfg *config.Config, env *config.Env)`, `Env *config.Env`, `Packages []laravel.Package`, `Routes laravel.Routes`, `Middleware func(m *laravel.Middleware, cfg *config.Config)`, `Users`, `Views fs.FS`, `ViewFuncs func(ctx) template.FuncMap`, `Errors web.Errors`, `Password rule.PasswordRule`, `Head head.Config`, `Logger *slog.Logger`, `LogHandler`, `Drivers []db.Driver`, `QueryListener`, `Cache`, `CacheStores`, `SessionStores`, `Migrations []db.Migration`, `Schema fs.FS`, `Seeders []laravel.Seeder`, `Commands []laravel.Command`, `DB`, `Morphs []any`, `Searchable`, `SearchEngines`, `SearchEmbedder`, `Listeners`, `Features`, `FeatureStore`, `Mailers`, `SlackActions`, `Jobs []any`, `Workflows []any`, `WorkflowStore`, `Register func(app *laravel.Registrar) error`, `Services func(env *config.Env, app *laravel.App) any`, `QueueConnections`, `NotificationChannels`, `SocialProviders`, `HTTP func(*httpclient.Client) *httpclient.Client`, `Lottery lottery.Results`, `Ticks []laravel.Tick`, `Schedule func(ctx context.Context, s *schedule.Schedule)`, `TracerProvider`.
+- `laravel.Options` fields (source: laravel.go `type Options struct`): `Config *config.Config`, `Configure func(cfg *config.Config, env *config.Env)`, `Env *config.Env`, `Packages []laravel.Package`, `Routes laravel.Routes`, `Middleware func(m *laravel.Middleware, cfg *config.Config)`, `Users`, `Views fs.FS`, `Translations fs.FS`, `ViewFuncs func(ctx) template.FuncMap`, `Errors web.Errors`, `Password rule.PasswordRule`, `Head head.Config`, `Logger *slog.Logger`, `LogHandler`, `Drivers []db.Driver`, `QueryListener`, `Cache`, `CacheStores`, `SessionStores`, `Migrations []db.Migration`, `Schema fs.FS`, `Seeders []laravel.Seeder`, `Commands []laravel.Command`, `DB`, `Morphs []any`, `Searchable`, `SearchEngines`, `SearchEmbedder`, `Listeners`, `Features`, `FeatureStore`, `Mailers`, `AIProviders`, `AIDrivers`, `SlackActions`, `Jobs []any`, `Workflows []any`, `WorkflowStore`, `Register func(app *laravel.Registrar) error`, `Services func(env *config.Env, app *laravel.App) any`, `QueueConnections`, `NotificationChannels`, `SocialProviders`, `HTTP func(*httpclient.Client) *httpclient.Client`, `Lottery lottery.Results`, `Ticks []laravel.Tick`, `Schedule func(ctx context.Context, s *schedule.Schedule)`, `TracerProvider`.
 - `laravel.Routes` fields: `Web`, `API`, `APIPrefix`, `Bare`, `Health`, `Channels`.
 - Lower-level: `laravel.New(options) (*laravel.App, error)`, `app.Run(ctx)`, `app.Context(ctx)` (attach app to a ctx), `app.Config()`, `app.Routes()`, `app.Close()`, `laravel.Migrations(options)`.
 
@@ -210,7 +215,7 @@ func Options() laravel.Options {
 // laravel.Run then: sets slog default, exports .env into os env, runs command (default "serve")
 func Show(r *web.Request) *web.Response { return web.Text("ok") } // handler signature
 ```
-Request path: HTTP kernel wraps `*http.Request` in `*web.Request` (trusted-proxy `X-Forwarded-*`, request ID, trailing slash dropped, app put in context) -> health route answered (before middleware) -> global middleware (security headers, trusted hosts, CORS, trim strings, method spoofing, maintenance) -> router (405 / `public/` file / fallback / 404) -> route timeout starts -> group middleware (`web`: cookies, session, CSRF, + app's `auth.Session`, `inertia.Middleware`; `api`: empty) -> route middleware -> body read -> handler returns `*web.Response` -> middleware unwind -> write -> `r.OnFinish` funcs -> request log line.
+Request path: HTTP kernel wraps `*http.Request` in `*web.Request` (trusted-proxy `X-Forwarded-*`, request ID, trailing slash dropped, app put in context) -> health route answered (before middleware) -> global middleware (security headers, trusted hosts, CORS, trim strings, method spoofing) -> router (405 / `public/` file / fallback / 404) -> route timeout starts -> group middleware (`web`: cookies, session, CSRF, + app's `auth.Session`, `inertia.Middleware`; `api`: empty) -> route middleware -> body read -> handler returns `*web.Response` -> middleware unwind -> `laravel.OnFinish` funcs -> write -> `r.AfterResponse` funcs -> request log line.
 
 **Files:** `bootstrap/app.go` (`Configure`, `Register`, `Middleware`, `Services`, `Errors`).
 **Gotchas:**
@@ -230,7 +235,7 @@ if config.From(ctx).App.Env == config.Local || config.From(ctx).App.Env == confi
 // bootstrap/app.go — PHP config/*.php equivalent for non-env settings
 func configure(cfg *config.Config, env *config.Env) {
 	cfg.Database.Connections = map[string]config.Connection{
-		"reporting": {URL: env.String("REPORTING_DATABASE_URL", "")},
+		"reporting": {URL: env.String("REPORTING_DATABASE_URL")},
 	}
 	cfg.Session.Lifetime = 2 * time.Hour
 	cfg.Session.Lottery = lottery.Odds(1, 50)
@@ -239,8 +244,8 @@ func configure(cfg *config.Config, env *config.Env) {
 
 // *config.Env readers (also passed to services.New and Registrar.Env())
 lifetime := env.Int("SESSION_LIFETIME", 120)
-domain := env.String("SESSION_DOMAIN", "")
-on := env.Bool("FEATURE_X", false)
+domain := env.String("SESSION_DOMAIN")      // default optional: "", 0 or false
+on := env.Bool("FEATURE_X")
 key := env.Require("STRIPE_KEY")          // startup error if missing
 roles := env.List("ADMIN_ROLES")          // comma-split
 timeout := env.Value("REPORTING_TIMEOUT", 10*time.Second, time.ParseDuration)
@@ -259,7 +264,7 @@ client := tests.New(t, laraveltest.Env(map[string]string{"APP_NAME": "Bookings"}
 ```
 Custom (app-own) settings: NOT on `config.Config`. Read them in `services.New(env *config.Env, app *laravel.App)` and store on the `Services` struct (see Services section); read with `services.From(ctx).Stripe.Key`.
 
-Env vars (docs table + skeleton `.env.example`): `APP_NAME` (Laravel), `APP_ENV` (production default; constants `config.Local|Testing|Staging|Production`), `APP_DEBUG` (false), `APP_URL` (http://localhost), `APP_KEY`, `APP_BASE_PATH`, `APP_SIGNED_URL_IGNORE`, `SERVER_HOST` (127.0.0.1), `SERVER_PORT` (8000), `SERVER_SHUTDOWN_TIMEOUT` (20), `SERVER_MAX_CONNECTIONS` (8192, 0=off), `DATABASE_URL` (e.g. `postgres://postgres@127.0.0.1/laravel`, `sqlite:storage/database.sqlite`, `sqlite::memory:`), `DB_WRITE_URL`, `DB_READ_HOSTS`, `DB_STICKY`, `DB_TIME_PRECISION`, `SESSION_DRIVER` (cookie; skeleton: database), `SESSION_LIFETIME` (120), `SESSION_CONNECTION`, `SESSION_TABLE`, `SESSION_ENCRYPT`, `SESSION_DOMAIN`, `CACHE_STORE` (memory; skeleton: database), `DB_CACHE_CONNECTION`, `DB_CACHE_TABLE`, `DB_CACHE_LOCK_CONNECTION`, `DB_CACHE_LOCK_TABLE`, `FILESYSTEM_DISK` (local), `LOG_LEVEL` (info), `LOG_CHANNEL` (stderr|stdout|daily, comma list), `MAIL_MAILER` (log), `MAIL_FROM_ADDRESS`, `MAIL_FROM_NAME`, `RESEND_API_KEY`, `QUEUE_CONNECTION` (database if DATABASE_URL else sync; `cloud` on Laravel Cloud), `DB_QUEUE_*`, `REDIS_QUEUE*`, `SQS_PREFIX|QUEUE|SUFFIX`, `REDIS_URL` (redis://127.0.0.1:6379), `REDIS_DB`, `REDIS_CACHE_DB`, `INERTIA_SSR` (false), `BCRYPT_ROUNDS` (12), `BROADCAST_CONNECTION`, `REVERB_*`, `AWS_*`, `SMS_SENDER`, `SMS_FROM`, `TELNYX_*`, `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET`, `OTEL_*`, `FEATURE_STORE`, `SEARCH_ENGINE`, `WORKFLOW_STORE`.
+Env vars (docs table + skeleton `.env.example`): `APP_NAME` (Laravel), `APP_ENV` (production default; constants `config.Local|Testing|Staging|Production`), `APP_DEBUG` (false), `APP_URL` (http://localhost), `APP_KEY`, `APP_PREVIOUS_KEYS`, `APP_LOCALE` (en), `APP_FALLBACK_LOCALE` (en), `ASSET_URL` (Vite files from a CDN, at build time and at run time), `APP_BASE_PATH`, `APP_SIGNED_URL_IGNORE`, `SERVER_HOST` (127.0.0.1), `SERVER_PORT` (8000), `SERVER_SHUTDOWN_TIMEOUT` (20), `SERVER_MAX_CONNECTIONS` (8192, 0=off), `SERVER_BODY_TIMEOUT` (60), `DATABASE_URL` (e.g. `postgres://postgres@127.0.0.1/laravel`, `sqlite:storage/database.sqlite`, `sqlite::memory:`), `DB_WRITE_URL`, `DB_READ_HOSTS`, `DB_STICKY` (true), `DB_TIME_PRECISION`, `SESSION_DRIVER` (cookie; skeleton: database), `SESSION_LIFETIME` (120), `SESSION_CONNECTION`, `SESSION_TABLE`, `SESSION_ENCRYPT`, `SESSION_DOMAIN`, `CACHE_STORE` (memory; skeleton: database), `DB_CACHE_CONNECTION`, `DB_CACHE_TABLE`, `DB_CACHE_LOCK_CONNECTION`, `DB_CACHE_LOCK_TABLE`, `FILESYSTEM_DISK` (local), `LOG_LEVEL` (info), `LOG_CHANNEL` (stderr|stdout|daily, comma list), `MAIL_MAILER` (log), `MAIL_FROM_ADDRESS`, `MAIL_FROM_NAME`, `MAIL_TRIES` (3), `MAIL_BACKOFF` (10,60), `RESEND_API_KEY`, `QUEUE_CONNECTION` (database if DATABASE_URL else sync; `cloud` on Laravel Cloud), `DB_QUEUE_*`, `REDIS_QUEUE*`, `SQS_REGION|PREFIX|QUEUE|SUFFIX`, `REDIS_URL` (redis://127.0.0.1:6379), `REDIS_DB`, `REDIS_CACHE_DB`, `INERTIA_SSR` (false), `BCRYPT_ROUNDS` (12), `BROADCAST_CONNECTION`, `REVERB_*`, `AWS_*`, `SMS_SENDER`, `SMS_FROM`, `TELNYX_*`, `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET`, `OTEL_*`, `FEATURE_STORE`, `SEARCH_ENGINE`, `SEARCH_PREFIX`, `WORKFLOW_STORE`, `INERTIA_DEVTOOLS_ENABLED`, `AI_*` (see [AI SDK](#ai-sdk-laravelai--docs-aimd)).
 
 **Files:** `.env`, `.env.example` (`.env.testing` used by tests if present); `bootstrap/app.go` (`Configure`); `services/services.go` (own settings); `tests/tests.go` (test overrides).
 **Gotchas:**
@@ -297,10 +302,10 @@ type Services struct {
 }
 
 func New(env *config.Env, app *laravel.App) Services {
-	tax := tax.NewCalculator(env.String("TAX_API_KEY", ""))
+	tax := tax.NewCalculator(env.String("TAX_API_KEY"))
 	return Services{
-		Billing: billing.NewClient(env.String("STRIPE_KEY", ""), env.String("BILLING_CURRENCY", "usd"), tax),
-		GitHub:  httpclient.BaseURL("https://api.github.com").Token(env.String("GITHUB_TOKEN", "")).AcceptJSON().EnsureSuccessful(),
+		Billing: billing.NewClient(env.String("STRIPE_KEY"), env.String("BILLING_CURRENCY", "usd"), tax),
+		GitHub:  httpclient.BaseURL("https://api.github.com").Token(env.String("GITHUB_TOKEN")).AcceptJSON().EnsureSuccessful(),
 	}
 }
 
@@ -329,7 +334,7 @@ app()->terminating(fn () => ...);
 ```go
 // first param of your own funcs: ctx context.Context (NOT *web.Request)
 func (u *User) ProfileURL(ctx context.Context) (string, error) {
-	return urls.Route(ctx, "users.show", "user", u.ID)
+	return urls.Route(ctx, "users.show", u.ID) // or "user", u.ID
 }
 
 // log context (Laravel Context::add equivalent for logs; jobs inherit)
@@ -348,8 +353,12 @@ func FromContext(ctx context.Context) (models.Team, bool) { t, ok := ctx.Value(c
 var UserCount = laravel.Once(func(ctx context.Context) (int, error) { return model.Query[User]().Count(ctx) })
 var FindUser  = laravel.OnceFor(func(ctx context.Context, id int64) (User, error) { return model.Find[User](ctx, id) })
 
+// app()->terminating(): per request, command or job
+laravel.OnFinish(ctx, func(ctx context.Context) error { ... })    // runs even on error, BEFORE the response is sent
+laravel.OnFinishFor(ctx, "bulk-ops", fn)                          // one pending callback per key
+
 // after response
-r.OnFinish(func() { os.Remove(path) })                       // quick cleanup; ctx already ended
+r.AfterResponse(func() { os.Remove(path) })                  // quick cleanup; ctx already ended
 r.Background(func(ctx context.Context) error { return webhooks.OrderShipped(ctx, order.ID) })
 laravel.Background(ctx, func(ctx context.Context) error { ... }) // from command/job/schedule
 
@@ -401,7 +410,7 @@ func (q *Quotes) Register(app *laravel.Registrar) error {
 func From(ctx context.Context) *Quotes { return laravel.ServicesOf[*Quotes](ctx) }
 // app: Packages: []laravel.Package{inspire.New()}
 ```
-- Registrar methods: `Env`, `Config`, `Services`, `Web`, `API`, `Bare`, `Channels`, `Middleware`, `Views`, `ViewFuncs`, `Assets`, `Migrations`, `Seeders`, `Commands`, `Jobs`, `Workflows`, `Schedule`, `Listeners`, `Ticks`, `Features`, `Errors`, `LogHandler`, `CacheStore`, `SessionStore`, `FeatureStore`, `WorkflowStore`, `Mailer`, `QueueConnection`, `NotificationChannels`, `SlackActions`, `SearchEngine`, `SocialProvider`.
+- Registrar methods: `Env`, `Config`, `Packages` (child packages), `Services`, `Translations`, `Web`, `API`, `Bare`, `Channels`, `Middleware`, `Views`, `ViewFuncs`, `Assets`, `Migrations`, `Seeders`, `Commands`, `Jobs`, `Workflows`, `Schedule`, `Listeners`, `Ticks`, `Features`, `Errors`, `LogHandler`, `CacheStore`, `SessionStore`, `FeatureStore`, `WorkflowStore`, `Mailer`, `QueueConnection`, `NotificationChannels`, `SlackActions`, `SearchEngine`, `SocialProvider`, `AIProvider`, `AIDriver`.
 
 **Files:** separate Go module (`go mod init github.com/example/inspire`; `go get go.laravel.com`); app: `go get` + list in `bootstrap/app.go` `Packages`; local dev via `go work init . ../inspire`. Override views at `resources/views/vendor/inspire/*.html`, assets at `public/vendor/inspire/`.
 **Gotchas:**
@@ -447,17 +456,17 @@ func (p *PublishPosts) Run(ctx context.Context, c *console.Console) error {
 // register: commands/commands.go  var All = []laravel.Command{&PublishPosts{}}
 ```
 - Output (`*console.Console`): `Info`, `Step`, `Success`, `Warn`, `Error`, `Line`, `NewLine`, `Note(title, body)`, `Table(headers, rows)`, `Paint(console.Success|Warning|Error|Info|Accent|Muted, s)`, `Markup("<fg=red;bg=..;options=bold>..</>")`, `console.Escape`, `Verbose`/`VeryVerbose`/`Debug`, every method has `...f` variant; `c.Verbosity >= console.Verbose`; `c.Stdout()`, `c.Stderr()`.
-- Prompts (take ctx): `Ask`, `Secret`, `Confirm(ctx, q, default)`, `Choice`, `MultiChoice`, `Select`/`MultiSelect` with `console.Item[T]{Value, Label, Hint}`; options `console.Required()`, `Default`, `Defaults`, `Validate(func(string) error)`, `Placeholder`, `Hint`, `Suggest`, `SuggestFunc`, `Multiline()`, `Searchable()`.
+- Prompts (take ctx): `Ask`, `Secret`, `Confirm(ctx, q, default)`, `ConfirmToProceed(ctx, force)` (PHP's `ConfirmableTrait`), `Search` (PHP's `search()` prompt), `Choice`, `MultiChoice`, `Select`/`MultiSelect` with `console.Item[T]{Value, Label, Hint}`; options `console.Required()`, `Default`, `Defaults`, `Validate(func(string) error)`, `Placeholder`, `Hint`, `Suggest`, `SuggestFunc`, `Multiline()`, `Searchable()`.
 - Progress: `c.Progress(n, msg)` -> `Advance`, `Message`, `Hint`, `Finish`/`Cancel`/`Fail`; `c.Spinner(msg)`; `c.ProgressEach(msg, slice, fn)`; `c.Spin(msg, fn)`; `c.ProgressGroup`.
-- Optional methods: `Signals() []os.Signal` (`console.ShutdownSignals()`, read `c.Signals` chan), `LongRunning() bool`, `WithTicks() bool`.
+- Optional methods: `Signals() []os.Signal` (`console.ShutdownSignals()`, read `c.Signals` chan), `LongRunning() bool`, `WithTicks() bool`, `Isolation(args []string) console.Isolation` (PHP's `Isolatable`: adds `--isolated`; needs a shared cache store).
 - Test: `client.Command("posts:prune --days=30").AssertSuccessful().AssertErrorOutputContains(...)`, `CommandArgs([]string{...})`, `laraveltest.Answer(q, a)`, `laraveltest.Signal(os.Interrupt)`, `AssertOutputContains`, `AssertExitCode`, `AssertFailed`, `AssertNoOutput`.
 - Generators that exist (source: builtin.go; `make_command.go`, `make_job.go`, `migrate.go`): `make:command <NAME>` (writes `commands/<snake>.go`, appends to `commands.All`), `make:job <NAME|pkg.Type>` (writes `jobs/` or `<pkg>/`, appends to `jobs.All`), `make:migration <NAME>` (flags `--create=<table>`, `--table=<table>`). Every other `make:*` (model, controller, request, middleware, event, listener, mail, notification, policy, factory, seeder, test, resource, enum...) NOT FOUND in docs or source.
-- Built-in commands (source: builtin.go, queue_commands.go, schedule_commands.go, maintenance.go): `help`, `list`, `serve` (`--host`, `--port`), `reverb:start`, `down`, `up`, `route:list` (`--json`, `--path`, `--name`, `--handler`, `--method`, `--middleware`), `key:generate` (`--show`), `cache:clear`, `cache:prune`, `migrate` (`--force`, `--database`, `--seed`, `--seeder`, `--schema-path`, `--schema-only`), `migrate:fresh`, `migrate:status`, `schema:dump` (`--prune`, `--path`, ...), `db:seed`, `make:migration`, `make:command`, `make:job`, `vendor:publish`, `feature:purge`, `search:import|flush|index|delete-index`, `queue:work|clear|restart|failed|retry|forget|flush|retry-batch|prune-batches`, `schedule:run|work|list|clear-cache|interrupt`, `workflow:list|show|cancel|retry|recover|prune`.
+- Built-in commands (source: builtin.go, queue_commands.go, schedule_commands.go, auth_commands.go): `help`, `list`, `serve` (`--host`, `--port`), `reverb:start`, `route:list` (`--json`, `--path`, `--name`, `--handler`, `--method`, `--middleware`), `key:generate` (`--show`), `cache:clear`, `cache:prune`, `migrate` (`--force`, `--database`, `--seed`, `--seeder`, `--schema-path`, `--schema-only`), `migrate:fresh`, `migrate:status`, `schema:dump` (`--prune`, `--path`, ...), `db:seed`, `make:migration`, `make:command`, `make:job`, `vendor:publish`, `event:list`, `lang:publish`, `auth:prune-tokens`, `feature:purge`, `search:import|flush|index|delete-index`, `queue:work|clear|restart|failed|retry|forget|flush|retry-batch|prune-batches`, `schedule:run|work|list|clear-cache|interrupt`, `workflow:list|show|cancel|retry|recover|prune`.
 
 **Files:** `commands/<name>.go`, `commands/commands.go` (`All`), `commands/schedule.go` (`Schedule`).
 **Gotchas:**
 - No signature DSL: options are a stdlib `flag.FlagSet` bound to struct fields; args via `Arguments()` + `c.Args []string` (strings; convert yourself). Reserved: `-q -v -vv -vvv -n -h`.
-- No `$this->argument()`/`option()`; no `Artisan::call()` from code — NOT FOUND in docs.
+- No `$this->argument()`/`option()`; no `Artisan::call()` from code: NOT FOUND in docs (source only: `app.Call(ctx, c, args...)` on `*laravel.App`). Move the work into a function that both callers use.
 - Exit codes: nil=0, error=1 (printed + reported), usage=2, `console.Exit(n)`, ctx cancel by signal=130.
 - Messages -> stderr, results (`Line`, `Table`) -> stdout.
 - Duplicate name/alias with a built-in or another app command refuses startup; app command overrides a package's same name.
@@ -533,7 +542,7 @@ err := client.Tick("flush-view-counts") // tests
 - Inside a transaction (incl. `RefreshDatabase` tests), task queries take turns on the tx connection.
 - `task.Go` errors are not reported automatically; its ctx ends with the request; shutdown doesn't wait for it (use `r.Background`).
 - Ticks run in `serve`, `queue:work`, and long-running commands with `WithTicks()`; not in scheduler/tests. Every process runs every tick (use scheduler for once-per-cluster).
-- `defer()` helper equivalent: `r.Background` / `r.OnFinish`.
+- `defer()` helper equivalent: `r.Background` / `r.AfterResponse`.
 
 ## Lottery  (docs: lottery.md)
 ```php
@@ -567,6 +576,7 @@ number.Currency(invoice.Total.Round(2).Float64(), "USD") // numeric.Decimal
 **Gotchas:**
 - Plain functions, no fluent `Str::of()`/`Stringable` — NOT FOUND. Use stdlib for upper/lower (`strings.ToUpper`), contains/startsWith (`strings.Contains/HasPrefix`), replace (`strings.ReplaceAll`), `Str::is` -> `str.Resembles` (case-sensitive, `*` glob), regex -> `regexp`.
 - Lengths count Unicode chars. Slug keeps accents unless `str.ASCII` first. `Before/After` return whole string if search missing (use `strings.Cut` to know).
+- `str.ULID()` is lowercase, as PHP's `HasUlids` keys are. PHP's `Str::ulid()` is uppercase, so lowercase the values it stored, or compare without case.
 - `number` is English-only formatting; `number.Format` locale arg NOT FOUND. Money: store cents (int) or `numeric.Decimal`; round Decimal before `Float64()`.
 - IDs are `string`; models with string PKs must set `ID: str.UUID7()` before `model.Create`.
 
@@ -602,7 +612,9 @@ route('users.show', ['user' => 1]); url('/about'); URL::signedRoute('unsubscribe
 URL::temporarySignedRoute('invoices.download', now()->addMinutes(30), ['invoice' => 42]); $request->hasValidSignature();
 ```
 ```go
-link, err := urls.Route(r, "users.show", "user", 1)                  // pairs; extras -> query string
+link, err := urls.Route(r, "users.show", 1)                          // one parameter: value alone
+link, err := urls.Route(r, "users.show", "user", 1, "tab", "posts")  // pairs; extras -> query string
+link, err = urls.Route(r, "comments.show", &post, &comment)          // models match {post} and {comment} by type name
 link, err = urls.Route(r, "users.index", urls.Params{"page": 2})     // dynamic map
 link, err = urls.Route(r, "users.show", "account", "acme", "user", 42) // domain params explicit
 link, err = urls.Route(r, "posts.comments.index", "post", &post)       // model -> ID / RouteKeyName / {post:slug}
@@ -654,19 +666,26 @@ Head: head.Config{
 ```
 **Gotchas:** Go-only feature (server-rendered SEO head for views and Inertia). Layer precedence: app name < `head.Config.Defaults` < group/route `WithHead` < `head.Merge` calls (in order) < view title < error metadata. `Images` replace lower layers; `Schemas` append; `Meta`/`Links`/etc. merge by key. `head.CanonicalURL("/posts/1")`, `head.CurrentURL("page")`, `head.ErrorPage(r, status)` in custom error Render, `head.RSS`. Empty JSON-LD value = 500. Tests: `AssertTitle`, `AssertMeta`, `AssertMetaMissing`, `AssertLink`, `AssertLinkMissing`, `AssertSchema`.
 
-## Maintenance mode  (docs: NOT FOUND in docs; source: maintenance.go, middleware/maintenance.go, internal/maintenance)
+## Localization  (docs: localization.md)
 ```php
-php artisan down --secret=abc --retry=60 --render=errors::503; php artisan up; app()->isDownForMaintenance();
-```
-```shell
-laravel down --secret=abc --retry=60 --refresh=15 --status=503 --redirect=/ --render=<view> --with-secret
-laravel up
+__('Welcome back, :name!', ['name' => $user->name]); trans_choice(':count comment|:count comments', $n); App::setLocale('es');
 ```
 ```go
-if laravel.IsDownForMaintenance(ctx) { return nil } // source only: maintenance.go
-// global middleware (added by default, laravel.go): middleware.PreventRequestsDuringMaintenance{Except: []string{"webhooks/*"}}
+lang.Get(ctx, "Welcome back, :name!", "name", user.Name)         // "go.laravel.com/lang"; :name, :Name, :NAME
+lang.Choice(ctx, n, ":count comment", ":count comments")
+next(r.WithContext(lang.WithLocale(r, r.PreferredLocale())))      // setLocale: a middleware; lang.Locale(ctx) reads it
+// bootstrap/app.go: Translations: lang.Files                     // lang/lang.go: //go:embed *.json
+// views: {{__ "Hello :name" "name" .Name}}, {{transChoice .Count ":count comment" ":count comments"}}, {{htmlLang}}
 ```
-**Gotchas:** Undocumented in guides (source only). File-based: down file at `storage/framework/down` (internal/maintenance `Path`), read on every request so works across processes on one host only (not multi-server; no cache-driver mode found). Secret path sets 12h bypass cookie (Laravel Classic-compatible). `--render` prerenders a view at `down` time.
+**Files:** `lang/<locale>.json` and `lang/lang.go`. `laravel lang:publish <locale>` adds every framework message (validation, auth, pagination, mail) to the file with an empty translation.
+**Gotchas:**
+- **Only JSON files keyed by the English text.** PHP's `lang/en/messages.php` keys (`__('messages.welcome')`) have no equivalent: replace each key with its English text, and write the other languages as JSON.
+- Plurals are objects keyed by the English plural (`{":count comments": {"one": "...", "other": "..."}}`), not `one|many` or `{0}`/`[2,*]` strings. `=0` matches an exact number.
+- A PHP `lang/en/validation.php` override becomes an entry in `lang/en.json` keyed by the framework's English message (`"The :attribute field is required."`). Custom attributes are entries keyed by the label (`"email address"`).
+- Jobs, mail and notifications keep the locale of the code that dispatched them. `HasLocalePreference` is `PreferredLocale() string` on the user model; `mail.To(u).Locale("es")` and `notification.Locale("es")` set it per send.
+
+## Maintenance mode
+NOT FOUND: the framework removed `down`, `up`, `laravel.IsDownForMaintenance` and the middleware in 0.3.0. Put the proxy or load balancer in front of the app in maintenance. To keep it in the app, write a global middleware that returns `web.Abort(http.StatusServiceUnavailable)`, with the same secret path and status as PHP. The health route answers before middleware, so it stays up.
 
 ## Development workflow  (docs: development.md, installation.md)
 ```php
@@ -674,14 +693,14 @@ composer run dev   // php artisan serve + queue:listen + vite
 ```
 ```shell
 laravel dev                 # server + queue worker + Vite; rebuild/restart on .go, go.mod, go.sum, .env
-npm run dev:server          # nodemon -> go run .
-npm run dev:queue           # nodemon -> go run . queue:work
+npm run dev:server          # air (.air.toml) -> rebuild and serve
+npm run dev:queue           # air -> queue:work
 npm run dev:vite            # vp dev
 laravel reverb:start        # websockets, separate terminal
 go test ./...  ;  go test -count=1 ./...  ;  go test ./tests/feature -run TestPosts
 gofmt -w .  ;  go vet ./...  ;  npm run types:check  ;  npm run check  ;  npm run check:fix
 ```
-**Files:** `AGENTS.md`, `CLAUDE.md` (imports `@AGENTS.md`), `.agents/skills/` (7 skills: `writing-laravel-go-apps`, `database-and-models`, `validation-and-input`, `auth-and-authorization`, `queues-and-workflows`, `testing-laravel-go-apps`, `inertia-frontend`), `package.json` scripts.
+**Files:** `AGENTS.md`, `CLAUDE.md` (imports `@AGENTS.md`), `.agents/skills/` (9 skills: `writing-laravel-go-apps`, `database-and-models`, `validation-and-input`, `auth-and-authorization`, `queues-and-workflows`, `testing-laravel-go-apps`, `inertia-frontend`, `ai-sdk`, `upgrading-laravel-go`), `package.json` scripts.
 **Gotchas:** Compiled language: every change rebuilds; `laravel <cmd>` compiles first and only shows compiler output on failure. Tests need PostgreSQL by default (`tests.New` uses `laraveltest.RefreshDatabase`). Go caches passing tests: use `-count=1` after env changes. Frontend is Vite Plus (`vp`), Inertia v3 + React + TS + Tailwind 4.
 
 ## Deployment  (docs: deployment.md, installation.md)
@@ -700,7 +719,7 @@ GOOS=linux GOARCH=amd64 go build -o app .
 ```
 ```go
 // bootstrap/app.go behind a load balancer
-Middleware: func(m *laravel.Middleware, cfg *config.Config) { m.Proxies = []string{"10.0.0.0/8"} },
+Middleware: func(m *laravel.Middleware, cfg *config.Config) { m.TrustedProxies = []string{"10.0.0.0/8"} },
 ```
 **Files:** binary embeds Go code, migrations, seeders, views; ship next to it `public/` (incl. `public/build/`), `storage/`, `bootstrap/ssr/` (SSR only). Start from app dir or set `APP_BASE_PATH`.
 **Gotchas:** Single static binary, no PHP-FPM/web server needed. Default listen `127.0.0.1:8000`: set `SERVER_HOST=0.0.0.0` in containers. `SERVER_SHUTDOWN_TIMEOUT` slightly below process-manager kill timeout. `SERVER_MAX_CONNECTIONS` default 8192. Health `/up` answered before middleware. `migrate` holds a DB lock (safe concurrent). Laravel Cloud: no `SERVER_HOST/PORT` or proxy config needed; build cmds `npm ci && npm run build` + `go build -o app .`; deploy cmd `./app migrate --force`; `QUEUE_CONNECTION=cloud`; Scheduler toggle; `OnOneRunner` + shared `CACHE_STORE` for multi-instance. `config:cache`/`route:cache`/`optimize` NOT FOUND (not needed; compiled).
@@ -709,8 +728,8 @@ Middleware: func(m *laravel.Middleware, cfg *config.Config) { m.Proxies = []stri
 ```shell
 .agents/skills/writing-laravel-go-apps/scripts/docs-path.sh   # = go list -m -f '{{.Dir}}/docs' go.laravel.com
 ```
-Sections & files (`<docs>/<file>.md`): Getting Started: installation, development, configuration, structure, deployment. Architecture: lifecycle, services, context. Basics: routing, handlers, middleware, requests, validation, responses, urls, session, cookies, csrf, errors, logging, tracing. Frontend: inertia, views, templates, head, vite. Digging Deeper: broadcasting, cache, tasks, console, events, feature-flags, filesystem, http-client, packages, processes, queues, rate-limiting, scheduling, websockets, workflows. Database: database, queries, pagination, schema, migrations, seeding, redis. Models: models, model-relationships, factories, search. Security: authentication, authorization, verification, encryption, hashing, passwords, social-login. Communication: mail, notifications, slack, sms. Utilities: time, lottery, strings. Testing: testing.
-**Gotchas:** Docs ship inside the `go.laravel.com` module for the exact version in `go.mod`; read them instead of guessing. No docs pages for: maintenance mode, collections, helpers, localization, contracts/facades, container, Blade components, Sail/Valet/Homestead/Octane/Horizon/Telescope/Pulse/Pint/Dusk/Cashier/Scout-as-name (search.md exists)/Socialite-as-name (social-login.md exists)/Sanctum/Passport/Fortify/Precognition/Prompts-as-name (console.md covers prompts).
+Sections & files (`<docs>/<file>.md`): Getting Started: installation, development, configuration, structure, deployment, upgrade, upgrading. Architecture: lifecycle, services, context. Basics: routing, handlers, middleware, requests, validation, responses, urls, session, cookies, csrf, errors, logging, tracing. Frontend: inertia, views, templates, head, vite. Digging Deeper: broadcasting, cache, tasks, console, events, feature-flags, filesystem, http-client, packages, processes, queues, rate-limiting, scheduling, websockets, workflows, localization. AI: ai. Database: database, queries, pagination, schema, migrations, seeding, redis. Models: models, model-relationships, factories, search. Security: authentication, authorization, verification, encryption, hashing, passwords, social-login, two-factor-authentication, api-authentication. Communication: mail, notifications, slack, sms. Utilities: time, lottery, strings. Testing: testing.
+**Gotchas:** Docs ship inside the `go.laravel.com` module for the exact version in `go.mod`; read them instead of guessing. No docs pages for: maintenance mode, collections, helpers, contracts/facades, container, Blade components, Sail/Valet/Homestead/Octane/Horizon/Telescope/Pulse/Pint/Dusk/Cashier/Scout-as-name (search.md exists)/Socialite-as-name (social-login.md exists)/Sanctum-as-name (api-authentication.md exists)/Fortify-as-name (authentication.md and two-factor-authentication.md cover it)/Passport/Precognition-as-name (validation.md covers it)/Prompts-as-name (console.md covers prompts)/MCP.
 
 # Part: HTTP
 
@@ -794,7 +813,8 @@ admin := route.Prefix("/admin").Where("id", routing.Number)                     
 public function show(Post $post) {}   // Route::get('/blog/{post:slug}')
 ```
 ```go
-post, err := model.FromRoute[models.Post](r, "post") // value, not pointer; missing/invalid -> error that 404s
+post, err := model.FromRoute[models.Post](r)         // reads {post}; value, not pointer; missing/invalid -> error that 404s
+post, err := model.FromRoute[models.Post](r, "article") // another parameter name
 if err != nil { return web.Fail(err) }
 route.Get("/blog/{post:slug}", posts.Show)            // FromRoute looks up by slug column
 // model's own key: RouteKeyName (models.md). Works in middleware and Rules(r) too.
@@ -806,9 +826,10 @@ route('users.show', 7); redirect()->route('users.show', $user);
 ```
 ```go
 route.Get("/users/{user}", users.Show).Name("users.show")
-link, err := urls.Route(r, "users.show", "user", 7)          // "go.laravel.com/urls"; name/value PAIRS
-link, err := urls.Route(r, "comments.show", "post", &post, "comment", &comment) // model -> route key
-return web.RedirectRoute("users.show", "user", 7)
+link, err := urls.Route(r, "users.show", 7)                  // "go.laravel.com/urls"; one parameter: value alone
+link, err := urls.Route(r, "users.show", "user", 7, "tab", "x") // or name/value PAIRS
+link, err := urls.Route(r, "comments.show", &post, &comment) // models match parameters by type name; model -> route key
+return web.RedirectRoute("users.show", 7)
 // template: {{route "posts.show" "post" .Post.ID}}
 ```
 
@@ -827,6 +848,7 @@ route.Domain("{account}.example.com").Group(func(route *routing.Router) { route.
 admin.Get("/dashboard", d.Show).WithHead(head.Head{Title: "Dashboard"}) // "go.laravel.com/head"
 route.Post("/videos", v.Store).Limits(web.Limits{Uploads: 512 << 20})   // Body, Uploads, Fields, Files; web.NoLimit
 route.Post("/reports", rep.Store).Timeout(2 * time.Minute)              // default 30s -> 503; 0 = none
+route.Post("/posts", posts.Store).Precognitive()                        // HandlePrecognitiveRequests; also on a group
 ```
 
 ### Resource routes
@@ -850,7 +872,8 @@ route.Singleton("profile", routing.Singleton{Show: profile.Show, Edit: profile.E
 Route::fallback(...); @method('DELETE'); $request->route()->getName(); $request->routeIs('admin.*')
 ```
 ```go
-route.Fallback(func(*web.Request) *web.Response { return web.Abort(http.StatusNotFound) }) // skeleton default
+route.Fallback(func(*web.Request) *web.Response { return web.Abort(http.StatusNotFound) }) // skeleton default; GET and HEAD only, as in PHP
+route.Any("/{path...}", proxy)                                                             // a catch-all for every method
 // view: {{methodField "DELETE"}} {{csrfField}}   (SpoofMethods: _method must precede file inputs)
 cur := r.Route()      // web.Route{Name, URI, Domain, Methods, Handler, Middleware, ...}; empty in global middleware
 if r.RouteIs("admin.*") { }
@@ -860,12 +883,12 @@ m.Replace(middleware.HandleCORS{Paths: []string{"api/*"}, AllowedOrigins: []stri
 - **Files:** `routes/web.go` (`func Web`), `routes/api.go` (`func API`), optional `routes/webhooks.go` (Bare), `bootstrap/app.go` (`laravel.Routes`), handlers in `handlers/<pkg>/<pkg>.go`.
 - **Gotchas:**
   - Route funcs take `(route *routing.Router, cfg *config.Config)`; group methods (`Prefix/Name/Middleware/Domain/Without/WithHead/Where/Limits/Timeout`) return a derived router; the original is unchanged.
-  - Route names are strings and opt-in via `.Name(...)` (NOT auto-derived from handler), except `Resource`/`Singleton` which auto-name `photos.index` etc. Params to `urls.Route`/`web.RedirectRoute` are name/value pairs, not positional.
+  - Route names are strings and opt-in via `.Name(...)` (NOT auto-derived from handler), except `Resource`/`Singleton` which auto-name `photos.index` etc. Params to `urls.Route`/`web.RedirectRoute` are one value, models, or name/value pairs; two IDs need their names.
   - Param must fill a whole segment (`/users/user-{id}` invalid). Wildcard syntax `{path...}` not `{path}`+`where('.*')`. Optional `{x?}` only at end.
   - Most-specific route wins regardless of registration order; ambiguous pairs fail app start with file:line.
-  - Constraint failure = 404 before middleware runs.
+  - After a constraint failure (`Where`) Laravel tries other routes, `public/` files and the fallback, as PHP does, and only then answers 404.
   - No implicit binding: call `model.FromRoute[T](r, "param")` explicitly in each handler.
-  - `Fallback` only covers paths under its group's prefix; `public/` files served before fallback.
+  - `Fallback` only covers paths under its group's prefix; `public/` files served before fallback. Another method on an unknown path is a plain 404 that runs no middleware (JSON under `/api`).
   - Only one `_method`: PUT/PATCH/DELETE honored; `X-HTTP-Method-Override` header and `?_method=` also accepted on POST.
   - Health route answers before any middleware.
 - **NOT FOUND:** `Route::pattern` (use `route.Where` on a router), `Route::bind`/custom resolvers, `->withTrashed()`, `->missing()`, `->scopeBindings()`, `Route::controller()`, `apiResource` (just omit Create/Edit), `->shallow()`, resource `->names()`/`->parameters()` maps (only `Parameter`), `Route::current()` facade — NOT FOUND in docs. Source only: `(*Router).JSON()` forces JSON errors for a group (routing/router.go), `(*Router).Static(dir)` (routing/router.go), `Lookup`/`Routes`/`Handler` on Router (routing/table.go), `(*Router).Assets`/`AssetHash` (routing/assets.go).
@@ -899,7 +922,7 @@ func (f *NewPost) Rules() validation.Rules {
 }
 
 func Index(r *web.Request) *web.Response {
-	posts, err := model.Query[models.Post]().Latest("created_at").Get(r)
+	posts, err := model.Query[models.Post]().Latest().Get(r)
 	if err != nil { return web.Fail(err) }
 	return inertia.Render("Posts/Index", inertia.Props{"posts": posts})
 }
@@ -909,10 +932,10 @@ func Store(r *web.Request) *web.Response {
 	if err != nil { return web.Fail(err) } // invalid -> back with errors / 422 JSON
 	post := models.Post{Title: form.Title, Body: form.Body}
 	if err := model.Create(r, &post); err != nil { return web.Fail(err) }
-	return web.RedirectRoute("posts.show", "post", &post)
+	return web.RedirectRoute("posts.show", &post)
 }
 ```
-Common calls: `model.FromRoute[T](r, "p")`, `r.User[models.User]()` (*User or nil), `r.Validate[T]()`, `r.Query[T]()`, `r.PathValue`, `r.Session()`, `services.From(r)` (app services, `app/services`).
+Common calls: `model.FromRoute[T](r)`, `r.User[models.User]()` (*User or nil), `r.Validate[T]()`, `r.Query[T]()`, `r.PathValue`, `r.Session()`, `services.From(r)` (app services, `app/services`).
 - **Files:** `handlers/<feature>/<feature>.go` (package per feature, e.g. `handlers/posts`); services in `services/services.go`.
 - **Gotchas:**
   - ONE signature: `type Handler func(r *Request) *Response` — no `error` return; convert errors with `return web.Fail(err)`. No controller classes, no constructor DI: dependencies via `services.From(r)` (or `services.From(ctx)` below handlers).
@@ -962,7 +985,8 @@ Middleware: func(m *laravel.Middleware, cfg *config.Config) {
 	m.Replace(middleware.ValidateCSRFToken{Except: []string{"webhooks/*"}})
 	m.Replace(middleware.TrimStrings{Except: []string{"profile.bio"}})
 	m.Remove(middleware.ConvertEmptyStrings{})
-	m.Proxies = []string{"10.0.0.0/8"}       // or "*"
+	m.TrustedProxies = []string{"10.0.0.0/8"} // or "*", which trusts only the proxy that calls the app
+	m.TrustedHeaders = []string{"X-Forwarded-For", "X-Forwarded-Proto"} // default: all X-Forwarded-*
 	m.Replace(middleware.TrustHosts{Hosts: []string{"example.com", "*.example.com"}})
 	m.Global.Append(web.WrapMiddleware(secure.New(opts).Handler)) // std func(http.Handler) http.Handler
 },
@@ -979,7 +1003,7 @@ Defaults (`go.laravel.com/middleware`), in order: trusted proxies, `SecurityHead
   - Params are struct fields, not `:a,b` strings. `Without` matches by TYPE (any `Name`); funcs must be re-wrapped identically (`Without(web.MiddlewareFunc(noIndex))`).
   - Order: global -> web/api group -> outer group -> inner group -> route. Global runs before routing: no `r.Route()`, session, or user; `Without` can't exclude global (use `m.Remove`). Append to `m.Web` AFTER `auth.Session` line.
   - Don't read body (`r.Bind`) in global middleware (bypasses route limits); use `r.Transform(func(key string, value any) any)`.
-  - Terminable middleware -> `r.OnFinish(func())` (runs after response sent, ctx already cancelled).
+  - Terminable middleware -> `r.AfterResponse(func())` (runs after response sent, ctx already cancelled). `laravel.OnFinish(ctx, fn)` is not the same: it runs before the response is sent, so it delays it.
   - `next` error responses already rendered: inspect `res.Status`.
 - **NOT FOUND:** `terminate()` method, middleware priority list (`$middlewarePriority`), named aliases, `withoutMiddleware` on global stack per route — NOT FOUND in docs.
 
@@ -1021,7 +1045,7 @@ path, err := f.Avatar.Store(r, storage.Use("public"), "avatars"); f.Avatar.Store
   - TrimStrings/ConvertEmptyStrings run on query AND body: blank -> nil/missing.
   - `r.Query` drops bad optional params silently (keeps zero / starting value).
   - File type from content sniffing; `Name` untrusted; uploads are temp files deleted after response.
-  - Behind LB, `r.IP()` / scheme wrong until `m.Proxies` set (auto-trusted on Laravel Cloud).
+  - Behind LB, `r.IP()` / scheme wrong until `m.TrustedProxies` set (auto-trusted on Laravel Cloud).
 - **NOT FOUND:** `$request->input()/all()/only()/except()/has()/filled()/missing()/merge()/boolean()/date()/enum()` (use structs), `$request->file()` direct accessor, `$request->fullUrlIs()`, `$request->userAgent()`, `hasFile()` — NOT FOUND in docs. Source only: `r.IsAJAX()`, `r.IsJSON()`, `r.WantsJSON()`, `r.PeekBody(n)`, `r.ParseInput()`, `r.RouteField(param)`, `r.ID()` (web/request.go etc.).
 
 ## Validation & FormRequest  (docs: validation.md)
@@ -1054,7 +1078,8 @@ func (f *StorePost) Rules() validation.Rules { // or Rules(r *web.Request) (vali
 	)
 }
 
-form, err := r.Validate[StorePost]()          // r.ValidateInto(&form), r.ValidateIn[T]("login"), r.ValidateInInto(bag, &dst)
+form, err := r.Validate[StorePost]()          // r.ValidateInto(&form), r.ValidateIn[T]("login"), r.ValidateIntoBag("login", &form)
+// a rule that needs a loaded value: r.ValidateInto(&form, rule.Field(&form.Name, model.Unique[models.Team]().Ignore(team)))
 if err != nil { return web.Fail(err) }
 ```
 ```php
@@ -1095,8 +1120,9 @@ Placeholders: `:attribute :Attribute :ATTRIBUTE :min :max :size :value :digits :
   - Regex = Go RE2, no delimiters, unanchored, no lookaround/backrefs.
   - DB rule columns checked against model struct: typo panics.
   - Error bag via `r.ValidateIn` or hidden `_form` input.
+  - Precognition: call `.Precognitive()` on the route. On a live check `r.Validate` returns an error even when the fields pass, so keep writes after it. `isPrecognitive()` is `r.IsPrecognitive()`.
   - Custom rule non-`Fail` error = hard error to error handler (not a field error).
-- **NOT FOUND:** pipe-string rules (`'required|max:255'`), `Validator::make`, `$validator->after()` / `withValidator` / `passedValidation` / `prepareForValidation` (use handler checks / `transform` tag / `r.Transform`), lang files `lang/en/validation.php` & `attributes()` (use `.Label`/`.Message`), `required_if/_unless/_with/_without/accepted_if/declined_if/prohibited_if/missing_if/exclude*` as rules (use `rule.When`), `Rule::enum` (use `rule.In` with constants), `nullable`/`array`/`sometimes` as rules (types), `dimensions`, `active_url`, `mimetypes` (merged into `Mimes`), `in_array`, `prohibits`, `any_of`, `Password::uncompromised` — NOT FOUND in docs (several messages exist in validation/messages.go but no rule constructors in validation/rule/).
+- **NOT FOUND:** pipe-string rules (`'required|max:255'`), `Validator::make`, `$validator->after()` / `withValidator` / `passedValidation` / `prepareForValidation` (use handler checks / `transform` tag / `r.Transform`), PHP lang files `lang/en/validation.php` & `attributes()` (use `.Label`/`.Message`, or `lang/en.json`: see [Localization](#localization--docs-localizationmd)), `required_if/_unless/_with/_without/accepted_if/declined_if/prohibited_if/missing_if/exclude*` as rules (use `rule.When`), `Rule::enum` (use `rule.In` with constants), `nullable`/`array`/`sometimes` as rules (types), `dimensions`, `active_url`, `mimetypes` (merged into `Mimes`), `in_array`, `prohibits`, `any_of`, `Password::uncompromised` — NOT FOUND in docs (several messages exist in validation/messages.go but no rule constructors in validation/rule/).
 
 ## Responses  (docs: responses.md)
 
@@ -1111,7 +1137,7 @@ web.Created(post).WithHeader("Location", link); web.NoContent()
 web.Text("queued").WithStatus(http.StatusAccepted)
 res.WithHeader("Cache-Control", "no-store"); res.Header.Add("Link", next)
 web.Back().WithCookie(cookie.Forever("theme", "dark")); web.Back().WithoutCookie("theme")
-web.Redirect("/home"); web.Back(); web.RedirectRoute("posts.show", "post", &post).WithQuery(url.Values{"tab": {"comments"}}).WithFragment("reply")
+web.Redirect("/home"); web.Back(); web.RedirectRoute("posts.show", &post).WithQuery(url.Values{"tab": {"comments"}}).WithFragment("reply")
 web.Back().With("status", "Profile saved.")
 web.Back().WithError("coupon", "That coupon has expired.").WithInput(); res.WithErrors(inputErr)
 auth.RedirectIntended("/home"); auth.RedirectIntendedRoute("dashboard")
@@ -1125,7 +1151,8 @@ web.StreamJSON(model.Query[models.User]().LazyByID(r, 500))  // JSON array
 web.JSONStream[models.User]{Items: it, Key: "users"}.Response()
 web.StreamEvents(func(send func(web.Event) error) error { return send(web.Event{Name: "x", Data: v}) })
 web.Events(seq); web.EventStream{Events: seq, End: &web.Event{...}, WithoutEndEvent: true}.Response(); web.Partial{View: "posts.row", Data: post}
-r.OnFinish(func() { os.Remove(path) })
+r.AfterResponse(func() { os.Remove(path) })
+res.WithBody(web.JSON(v))                                    // replace the body, keep status and headers
 // "API Resource" equivalent: map to a response struct / paginator.Map, or a func returning *web.Response
 func Accepted(value any) *web.Response { return web.JSON(value).WithStatus(http.StatusAccepted) }
 ```
@@ -1250,7 +1277,7 @@ Blade → template cheat sheet (all names from templates.md / `view/view.go` `Fu
 | `$attributes->merge(['class'=>'btn'])` | `{{merge .Attrs (dict "type" "button" "class" "btn")}}` |
 | `@csrf`, `@method('PUT')`, `csrf_token()` | `{{csrfField}}`, `{{methodField "PUT"}}`, `{{csrfToken}}` |
 | `@error('title') {{ $message }} @enderror`, `$errors->all()`, `old('title', $book->title)` | `{{with error "title"}}{{.}}{{end}}`, `{{range errors}}{{range .Messages}}…{{end}}{{end}}`, `{{old "title" .Book.Title}}`; bag: `{{error "email" "login"}}` |
-| `@selected(...)`, `@checked(...)` | `{{if selected "rating" $r $.Book.Rating}} selected{{end}}`, `{{if checked "tags" . $.Post.Tags}} checked{{end}}` |
+| `@selected(...)`, `@checked(...)` (`selected` compares booleans too) | `{{if selected "rating" $r $.Book.Rating}} selected{{end}}`, `{{if checked "tags" . $.Post.Tags}} checked{{end}}` |
 | `@auth/@guest`, `auth()->user()->name`, `@can('update', $post)` | `{{if auth}}`/`{{if guest}}`, `{{with user}}{{.Name}}{{end}}`, `{{if can (updatePost .)}}` (policy wrapper added in `ViewFuncs`) |
 | `route('posts.show', $id)`, `url('/about')`, `asset('x')` | `{{route "posts.show" "post" .ID}}` (extra params become the query string), `{{url "/about"}}`, `asset()` NOT FOUND (use `/x` or `viteAsset`) |
 | `session('status')` | `{{with session "status"}}…{{end}}` |
@@ -1260,7 +1287,7 @@ Blade → template cheat sheet (all names from templates.md / `view/view.go` `Fu
 | `Str::limit`, `number_format`, `$date->format()`, `diffForHumans()` | `limit`/`cents` via `ViewFuncs` (`str.Limit`, `number.Cents[int64]`); built-in `date "Jan 2, 15:04" .At`, `forHumans`, `compactForHumans`, `round 2`, `upper lower title`, list helpers `join first last sort reverse unique pluck groupBy batch sum min max seq list dict` |
 | `@dump($x)` / `@dd` | `{{dump .X}}` (debug mode only) / no `dd` |
 | `@push('scripts')` / `@stack` / `@once` / `@php` | NOT FOUND (use a `block`; put logic in the handler or `ViewFuncs`) |
-| `__('Welcome')`, `@lang` | NOT FOUND (no translation helper in the docs or the `Funcs` map) |
+| `__('Welcome')`, `@lang`, `trans_choice` | `{{__ "Welcome"}}`, `{{transChoice .Count ":count post" ":count posts"}}` |
 | `{{ $paginator->links() }}` | `{{template "pagination::links" .Posts}}` |
 | `View::composer` | NOT FOUND (use `view.Share` in middleware or `ViewFuncs`) |
 
@@ -1354,13 +1381,13 @@ func share(r *web.Request) (inertia.Props, error) {
 | `Inertia::always($v)` | `inertia.Always(v)` |
 | `Inertia::defer(fn, 'group')` | `inertia.Defer(fn, "group")`, plus `.Rescue()` (report the error and omit the prop) |
 | `Inertia::merge($v)->prepend()->matchOn('id')`, `deepMerge` | `inertia.Merge(v).Prepend().MatchOn("id")`, `.AppendAt("data")`, `.PrependAt(..)`, `inertia.DeepMerge(v)` / `.DeepMerge()` |
-| `Inertia::once(fn)->until($t)->as('k')->fresh()` | `inertia.Once(v).Until(t).As("k").Fresh()` |
+| `Inertia::once(fn)->until($t)->as('k')->fresh()` | `inertia.Once(v).Until(t).As("k").Fresh(cond)`, or `.For(24*time.Hour)` |
 | `Inertia::scroll($paginator)` | `inertia.Scroll(paginatorOrFunc)` (the value must implement ScrollMetadata, e.g. a cursor paginator) |
 | `Inertia::flash('toast', 'x')` / `->flash()` | `inertia.Flash(r, "toast", "x")`, then `web.Back()` or `inertia.Render` (goes to `page.flash`) |
 | `Inertia::location($url)` | `inertia.Location(url)` (409 + `X-Inertia-Location` for visits, 302 otherwise) |
 | `Inertia::encryptHistory()` / `clearHistory()` | `inertia.EncryptHistory(r)` / `inertia.ClearHistory(r)` (call on logout) |
 | `->withViewData()` | `inertia.ViewData(r, k, v)` |
-| `Inertia::share('k', $v)` outside middleware | NOT FOUND (only `Middleware.Share`) |
+| `Inertia::share('k', $v)` outside middleware | `inertia.Share(r, "k", v)` in a handler or a route group's middleware |
 | `withoutSsr`, `preserveFragment` | source only: `inertia.WithoutSSR(r)`, `inertia.PreserveFragment(r)` (inertia/page.go) |
 | live/broadcast props | `.Live(event)`, `.LiveOn(broadcast.Private("orders"), events.X{})`, `.Throttle(5*time.Second)`, `inertia.Live(v, event)`; event `BroadcastProps() any` pushes values (client ≥ 3.11) |
 
@@ -1376,7 +1403,7 @@ func share(r *web.Request) (inertia.Props, error) {
   - Inertia flash data survives further redirects until a page renders it.
 - **Validation:** `web.Fail(err)` from `r.Validate[...]()` (or `web.Invalid("name", "msg")`) redirects back. The always-present `errors` prop holds each field's first message (`AllErrors: true` gives slices). Named bags are supported via `X-Inertia-Error-Bag`.
 - **Errors:** `ErrorPage: "Error"` renders `resources/js/pages/Error.tsx` with shared props + `error: {status, message}`; the message is the reason phrase, except on 403 where it's the error's message. JSON requests and 5xx in debug mode bypass it. Add `route.Fallback(func(*web.Request) *web.Response { return web.Abort(http.StatusNotFound) })` so 404s use it. A per-error page is the error type's `Respond(r *web.Request) *web.Response` method.
-- **419 (CSRF) → redirect back:** in `Errors: web.Errors{Respond: finishError}`, check `res.Status == 419 && r.Header.Get("X-Inertia") != ""` → `web.Back().WithStatus(http.StatusSeeOther).With("status", "...")`.
+- **Expired form (CSRF) → redirect back:** PHP apps check for status 419, but the status is **403** here. In `Errors: web.Errors{Render: renderError}`, check `errors.Is(err, middleware.ErrCSRFTokenMismatch) && r.Header.Get("X-Inertia") != ""` → `web.Back().WithStatus(http.StatusSeeOther).With("status", "...")`. Frontend code that looks for 419 must look for the `X-CSRF-Error: token-mismatch` header instead.
 - **Version:** default `vite.From(r).ManifestHash()` (a hash of the manifest). Override with `Version`.
 - **SSR:** `INERTIA_SSR=true`, `INERTIA_SSR_URL` (default `http://127.0.0.1:13714`, POST `/render`). In dev it uses the Vite hot server's `/__inertia_ssr`. Build with `npm run build:ssr`, run with `node bootstrap/ssr/app.js` (`npm run ssr`). 5 s timeout; on failure it reports and renders client-side.
 - **Testing (`webtest`):** `AssertInertia(c)`, `AssertProp(path, want)`, `AssertPropMissing`, `AssertDeferred(...)`, `AssertFlash`, `AssertFlashMissing`, `AssertInertiaMatches(func(props *webtest.JSON){...Scope/First/Each/Etc})`, `AssertTitle`, `AssertMeta`, `Prop[T](path)`, `Flash[T]`, `ReloadOnly`, `ReloadExcept`, `Reload`, `LoadDeferredProps`, `LoadDeferredGroups`.
@@ -1412,11 +1439,12 @@ v := vite.From(ctx); v.HotURL(); v.ManifestHash(); v.Asset(path); v.Tags(ctx, en
 - **"Vite Plus":** yes.
   - `package.json` overrides `vite` with `npm:@voidzero-dev/vite-plus-core@8.3.8001` and adds `vite-plus` 1.8.0.
   - Scripts: `dev:vite` = `vp dev`, `build` = `vp build`, `build:ssr` = `vp build && vp build --ssr`, `check` = `vp check` (lint + format, configured in `vite.config.ts` `lint`/`fmt`), `types:check` = `tsc --noEmit`.
-  - `npm run dev` runs server (`go run .` via nodemon), queue (`go run . queue:work`) and vite together. The docs also name `laravel dev`.
+  - `npm run dev` runs server and queue (both rebuilt by `air`, `.air.toml`) and vite together. The docs also name `laravel dev`.
 - **Gotchas:**
   - Port the PHP `vite.config.ts` plugin list onto the vite-plus config rather than copying it wholesale. `refresh: false` is deliberate: Laravel reloads the page itself when a view is saved.
   - With no build and no dev server, `vite` writes an HTML comment and logs a warning (tests pass without assets). A `viteAsset` path missing from a real build fails the render.
   - The manifest is cached outside debug mode.
+  - `ASSET_URL` prefixes built files at run time too. An app that set it only for the build must now keep it set.
   - `VITE_*` env vars come from `.env` into `import.meta.env`, as in PHP.
   - SRI needs `vite-plugin-manifest-sri`.
 
@@ -1428,6 +1456,7 @@ session()->pull('coupon'); ->forget(); ->flush(); ->regenerate(); ->invalidate()
 ```
 ```go
 theme, ok := r.Session().Value[string]("theme")          // typed; ok=false if missing OR wrong type
+theme := r.Session().ValueOr("theme", "light")            // session('theme', 'light')
 v := r.Session().Get("status")                            // raw JSON-decoded any (numbers → float64, structs → map)
 r.Session().Has("settings"); r.Session().Exists("settings"); r.Session().All()
 coupon, ok := r.Session().Pull[string]("coupon")
@@ -1495,13 +1524,13 @@ route.Post("/stripe/webhook", webhooks.Stripe).Without(middleware.ValidateCSRFTo
 m.Replace(middleware.ValidateCSRFToken{AllowSameSite: true})        // sibling subdomains
 // source only: ValidateCSRFToken{OriginOnly: true} → Sec-Fetch-Site only, 403 "Origin mismatch." otherwise
 ```
-- **Token sources (in order):** body `_token`, header `X-CSRF-TOKEN`, header `X-XSRF-TOKEN` (decrypted as the `XSRF-TOKEN` cookie value when that cookie is encrypted). Failure returns **419** "CSRF token mismatch.".
+- **Token sources (in order):** body `_token`, header `X-CSRF-TOKEN`, header `X-XSRF-TOKEN` (decrypted as the `XSRF-TOKEN` cookie value when that cookie is encrypted). Failure returns **403** with `X-CSRF-Error: token-mismatch` and the error `middleware.ErrCSRFTokenMismatch`, where PHP returns 419. Frontend code, tests and API clients that look for 419 must change, or map the status back with `Errors.Render`.
 - **Gotchas:**
   - `Sec-Fetch-Site: same-origin` passes without any token, so tests that POST without a token but with that header pass.
   - GET/HEAD/OPTIONS are never checked.
   - Every web response re-sets the `XSRF-TOKEN` cookie: not HttpOnly, session lifetime, value = the session token after the handler ran.
   - The token rotates on `Regenerate`/`Invalidate` (login/logout), so read the meta tag per request.
-  - It must run inside `StartSession`. The web group order is `EncryptCookies` → `StartSession` → `ValidateCSRFToken` (`laravel.go` `newMiddleware`). CSRF runs before `inertia.Middleware`, so a 419 skips Inertia's 302→303.
+  - It must run inside `StartSession`. The web group order is `EncryptCookies` → `StartSession` → `ValidateCSRFToken` (`laravel.go` `newMiddleware`). CSRF runs before `inertia.Middleware`, so a token failure skips Inertia's 302→303.
 
 ## Rate limiting  (docs: rate-limiting.md; source middleware/throttle.go, rate/rate.go)
 
@@ -1529,7 +1558,7 @@ tooMany.On("email", "Try again in :seconds seconds.")              // → *web.I
   - Named limiters (`RateLimiter::for`, `throttle:api` strings) are NOT FOUND. Replace each named limiter with a `Throttle` value or a middleware type.
   - The algorithm is a **token bucket** (steady refill), not PHP's fixed window. Tests asserting "resets after 60 s" may differ.
   - Throttles with the same limit share a client's counter across routes unless they use `WithBucket`.
-  - The client key is the user ID (session or `auth.Via` guard, so put the throttle after `auth.Via`), else `r.IP()`.
+  - The client key is the user ID (session or `auth.Via` guard, so put the throttle after `auth.Via`), else the IPv4 address or the IPv6 `/64` network (`r.IPNetwork()`).
   - Uses the default cache store. `discard` throttles nothing, `memory` is per-process.
   - In jobs, returning the `*rate.TooManyAttemptsError` releases the job (needs `RetryFor`).
   - Tests: `AssertTooManyRequests`, `client.Travel(d)`, `WithIP` (default `192.0.2.1`).
@@ -1596,9 +1625,15 @@ class Post extends Model { protected $table = 'posts'; public $incrementing = tr
 // models/post.go
 package models
 
-import "time"
+import (
+	"time"
+
+	"go.laravel.com/model"
+)
 
 type Post struct {
+	model.Model                                          // no column, no JSON; tracks the connection and the loaded relations
+
 	ID          int64      `json:"id"`
 	UserID      int64      `json:"user_id"`
 	Title       string     `json:"title"`
@@ -1619,7 +1654,8 @@ func (Post) TableName() string { return "articles" } // only when not snake_case
 
 **Files:** `models/<model>.go`, one model per file, package `models`; import as `app/models`.
 **Gotchas:**
-- No base struct, no methods required. Table = type name snake_case plural (`BlogPost` → `blog_posts`, `Category` → `categories`); column = field snake_case: `GitHubToken` → `git_hub_token`, `UserID` → `user_id`. Acronym-in-word fields need an explicit `db:"github_token"` tag.
+- Embed `model.Model` in every model. Without it, `omitzero` and `model.LoadMissing` can't see a relation that loaded with no row, and `model.Is` compares IDs only. No methods are required.
+- Table = type name snake_case plural (`BlogPost` → `blog_posts`, `Category` → `categories`, `Feedback` → `feedback`), by PHP's plural rules. Check irregular names with `migrate` and a query, or set `TableName`; column = field snake_case: `GitHubToken` → `git_hub_token`, `UserID` → `user_id`. Acronym-in-word fields need an explicit `db:"github_token"` tag.
 - `db` and `json` tags are independent; a JSON-returned model needs both where names differ.
 - `db:",default"` never writes `false`/`""`/`0`; use a pointer (`*bool`) when you must write the zero value over a DB default.
 - A model query reads `select *`; a struct field with no matching column is an error (`db: subscribers has no column ...`), a NULL into a non-pointer field is an error. Extra DB columns are ignored.
@@ -1656,7 +1692,7 @@ user.Token = new(crypt.NewEncrypted(token))
 **Gotchas:**
 - Cast = Go type. No `$casts` array, no `AsCollection`/`AsArrayObject`, no custom cast classes: write a type with `Value()`/`Scan()`.
 - `crypt.Encrypted[T]` refuses `json.Marshal` (fails the whole response) unless the field is tagged `json:"-"`. Wire format is `{"iv","value","mac","tag"}` base64 JSON, "shared with Laravel's other implementations" (source: crypt/crypt.go `payload`); `Encrypted[string]` encrypts raw string, other `T` JSON-encode first. Same `APP_KEY` is required to read PHP-written ciphertext (verify with a real row; PHP `encrypt()` default serializes, the `encrypted` cast does not).
-- `date.Date` marshals as `"2026-01-01"`. `numeric.Decimal` must be compared with `Cmp`/`Equal`, never `==`. On SQLite decimals are floats (~15 digits).
+- `date.Date` marshals as `"2026-01-01"`. `numeric.Decimal` must be compared with `Cmp`/`Equal`; `==` and use as a map key don't compile. On SQLite decimals are floats (~15 digits).
 - JSON comparisons must use the document's type: on SQLite `WhereEq("options->size", "3")` doesn't match `{"size": 3}`.
 - `datetime:Y-m-d` style serialization formats: NOT FOUND (format manually in a response struct).
 
@@ -1686,7 +1722,7 @@ Post::find($id); Post::where('votes','>',100)->latest('published_at')->first(); 
 ```
 ```go
 post, err := model.Find[models.Post](r, id)                       // *db.NotFoundError → 404 via web.Fail
-posts, err := model.Query[models.Post]().WhereGt("votes", 100).WhereNotNull("published_at").Latest("published_at").Get(r)
+posts, err := model.Query[models.Post]().WhereGt("votes", 100).WhereNotNull("published_at").Latest("published_at").Get(r) // Latest() = created_at
 post, err = model.Query[models.Post]().WhereEq("slug", slug).Sole(r)     // + *db.MultipleRowsError
 posts, err = model.Query[models.Post]().OrderBy("title").FindMany(r, ids) // skips missing ids
 titles, err := model.Query[models.Post]().Pluck[string](r, "title")      // generic METHOD (Go 1.27)
@@ -1697,7 +1733,7 @@ tag, created, err = model.UpdateOrCreate[models.Tag](r, db.Values{"slug": s}, db
 for posts, err := range q.ChunkByID(ctx, 100) { ... }   // also ChunkByIDDesc, LazyByID, LazyByIDDesc, Chunk (offset)
 for post, err := range q.Cursor(ctx) { ... }            // no eager loads, holds a connection
 ids := model.Keys(users)                                // []any of IDs
-same := model.Is(comment.User, post.User)               // compares IDs only
+same := model.Is(comment.User, post.User)               // same type, ID and connection
 err = model.Refresh(r, &post); fresh, err := model.Fresh(r, &post)
 ```
 **Files:** handlers/jobs/commands; every call takes a `context.Context` (`r` in handlers, `ctx` elsewhere, `client.Context()` in tests).
@@ -1746,7 +1782,7 @@ use SoftDeletes; $table->softDeletes(); Post::withTrashed(); $post->restore(); $
 table.SoftDeletes()      // nullable deleted_at timestamp only
 table.DropSoftDeletes()
 ```
-**Gotchas:** model-level soft deletes NOT FOUND (no `SoftDeletes` trait equivalent, no `withTrashed`/`onlyTrashed`/`restore`/`forceDelete`/`trashed()`/`AssertSoftDeleted`; grep model/ db/ = only the Blueprint helpers, db/schema_blueprint.go:421). Port: `DeletedAt *time.Time` field + a `NotTrashed` scope applied everywhere (incl. relationship `scope=` options) + `model.Update(ctx, &m, db.Values{"deleted_at": date.Now(ctx)})`; `model.Delete` is a hard delete.
+**Gotchas:** model-level soft deletes NOT FOUND (no `SoftDeletes` trait equivalent, no `withTrashed`/`onlyTrashed`/`restore`/`forceDelete`/`trashed()`/`AssertSoftDeleted`; grep model/ db/ = only the Blueprint helpers, `db/schema_blueprint.go`). Port: `DeletedAt *time.Time` field + a `NotTrashed` scope applied everywhere (incl. relationship `scope=` options) + `model.Update(ctx, &m, db.Values{"deleted_at": date.Now(ctx)})`; `model.Delete` is a hard delete.
 
 ## Model events / observers / hooks  (docs: models.md, events.md)
 ```php
@@ -1788,7 +1824,7 @@ type User struct {
 }
 return web.JSON(user)
 ```
-**Gotchas:** `encoding/json/v2` rules (`web/response.go:5`): nil slices encode as `[]`, nil pointers and maps as `null`. `$hidden` = `json:"-"`; `$visible`/`makeVisible`/`makeHidden`/`$appends`/`toArray`: NOT FOUND → declare a response struct (`PublicProfile{ID, Name}`). Without `omitzero` an unloaded relationship encodes as `null`; a loaded empty has_many encodes `[]`. `morph_to` encodes the parent without a type field. Join rows nest under the `model:"join"` field's json name (Laravel uses `pivot`, so name it `json:"pivot"` for parity). Timestamp format: see Parity notes.
+**Gotchas:** `encoding/json/v2` rules (`web/response.go`): nil slices encode as `[]`, nil pointers and maps as `null`. `$hidden` = `json:"-"`; `$visible`/`makeVisible`/`makeHidden`/`$appends`/`toArray`: NOT FOUND → declare a response struct (`PublicProfile{ID, Name}`). Without `omitzero` an unloaded relationship encodes as `null`; with it, a loaded relation with no row still encodes `null`, as PHP's does (needs `model.Model`); a loaded empty has_many encodes `[]`. `morph_to` encodes the parent without a type field. Join rows nest under the `model:"join"` field's json name (Laravel uses `pivot`, so name it `json:"pivot"` for parity). Timestamp format: see Parity notes.
 
 ## Route model binding  (docs: models.md, model-relationships.md)
 ```php
@@ -1797,10 +1833,11 @@ Route::get('/posts/{post}', fn (Post $post) => ...);  Route::get('/blog/{post:sl
 ```go
 route.Get("/posts/{post}", posts.Show).Name("posts.show")
 route.Get("/blog/{post:slug}", posts.Show).Name("blog.show")       // column from the route
-post, err := model.FromRoute[models.Post](r, "post")                // 404 on missing row OR unparsable key
+post, err := model.FromRoute[models.Post](r)                        // {post}; 404 on missing row OR unparsable key
+post, err = model.FromRoute[models.Post](r, "article")              // the parameter has another name
 post, err = model.FromRouteBy[models.Post](r, "post", "slug")
-post, err = model.Query[models.Post]().Scope(models.Published).FromRoute(r, "post") // constrained binding
-post, err = model.Related[models.Post](&user, "posts").FromRoute(r, "post")         // scoped (nested) binding
+post, err = model.Query[models.Post]().Scope(models.Published).FromRoute(r) // constrained binding
+post, err = model.Related[models.Post](&user).FromRoute(r)                      // scoped (nested) binding
 func (Post) RouteKeyName() string { return "slug" }                 // getRouteKeyName; also used by web.RedirectRoute(..., &post)
 ```
 **Gotchas:** binding is explicit in each handler (no implicit injection). `model.FromRoute` takes any `model.Request` (`context.Context` + `PathValue`). `withTrashed()` binding, `missing()` callbacks: NOT FOUND. Use `model.FromRoute` rather than `model.Find(r, r.PathValue(...))` so `/posts/hello` is a 404, not a 500 (Postgres rejects text for int).
@@ -1865,13 +1902,13 @@ Posts []Post `json:"posts,omitzero" model:"morphed_by_many,name=taggable"`
 // bootstrap/app.go
 laravel.Options{ Morphs: []any{models.Post{}, models.Video{}} }
 parent, err := model.FindMorph[models.Commentable](r, c.CommentableType, c.CommentableID)
-q := model.Query[models.Comment]().WhereBelongsTo("commentable", &post)
+q := model.Query[models.Comment]().WhereBelongsTo(&post, "commentable") // the name is optional when only one relation fits
 name := model.MorphName[models.Video]()
 ```
 **Gotchas:**
 - DATA PARITY: default stored type is the Go type name snake_case (`post`, `blog_post`), not PHP's FQCN `App\Models\Post`. Existing rows need `func (Post) MorphName() string { return "App\\Models\\Post" }` (or whatever the PHP morph map used) on EVERY morph target, or a data migration.
 - Every `morph_to` target must be listed in `Options.Morphs`; an unknown type value fails the read. `morph_to_many`/`morphed_by_many` need neither the interface nor `Morphs`.
-- `With("commentable.user")` panics: use one `WithQuery("commentable", func(q *model.Builder[models.Post]) ...)` per parent type. `WithCount("commentable")` panics.
+- `With("commentable.user")` panics: use one `WithWhere("commentable", func(q *model.Builder[models.Post]) ...)` per parent type. `WithCount("commentable")` panics.
 - Load type switch: `switch p := c.Commentable.(type) { case *models.Post: ... }` (pointers).
 
 ## Eager loading, counts, whereHas  (docs: model-relationships.md)
@@ -1881,36 +1918,42 @@ Post::with(['user','comments.user'])->withCount('comments')->whereHas('comments'
 ```go
 posts, err := model.Query[models.Post]().With("user", "comments.user").WithCount("comments").Get(r)
 users, err := model.Query[models.User]().
-	WithQuery("posts", func(q *model.Builder[models.Post]) *model.Builder[models.Post] { return q.Latest("published_at").Limit(3) }). // limit is PER parent
-	WithCountQuery("comments", func(q *model.Builder[models.Comment]) *model.Builder[models.Comment] { return q.Where("approved", "=", true) }).
+	WithWhere("posts", func(q *model.Builder[models.Post]) *model.Builder[models.Post] { return q.Latest("published_at").Limit(3) }). // limit is PER parent
+	WithCountWhere("comments", func(q *model.Builder[models.Comment]) *model.Builder[models.Comment] { return q.Where("approved", "=", true) }).
 	WithSum("posts", "votes").WithMax("posts", "published_at").WithExists("posts").
 	Has("posts").HasCount("posts", ">=", 3).
-	WhereHas("posts", func(q *model.Builder[models.Post]) *model.Builder[models.Post] { return q.Where("votes", ">", 10) }).
+	HasWhere("posts", func(q *model.Builder[models.Post]) *model.Builder[models.Post] { return q.Where("votes", ">", 10) }). // whereHas
+	WithRequiredWhere("profile", func(q *model.Builder[models.Profile]) *model.Builder[models.Profile] { return q.WhereNotNull("bio") }). // withWhereHas
 	WhereRelationEq("posts.tags", "name", "go").DoesntHave("banned").OrderByCountDesc("posts").Get(r)
-err = model.Load(r, &user, "posts.comments", "profile")   // LoadMany, LoadQuery, LoadManyQuery, LoadMissing, LoadManyMissing
+err = model.Load(r, &user, "posts.comments", "profile")   // LoadMany, LoadWhere, LoadManyWhere, LoadMissing, LoadManyMissing
 err = model.LoadCount(r, &user, "posts")                  // LoadSum/LoadAvg/LoadMin/LoadMax/LoadExists(ctx, &m, rel[, col])
-drafts, err := model.Related[models.Post](user, "posts").WhereNull("published_at").Get(r) // $user->posts()->...
+drafts, err := model.Related[models.Post](user).WhereNull("published_at").Get(r) // $user->posts()->...; add "posts" when two relations fit
 ```
+- PHP names → Go: `with([rel => fn])` → `WithWhere`, `withCount([rel => fn])` → `WithCountWhere`, `whereHas` → `HasWhere`, `orWhereHas` → `OrHasWhere`, `whereDoesntHave` → `DoesntHaveWhere`, `whereHas(rel, fn, '>=', 3)` → `HasCountWhere`, `withWhereHas` → `WithRequiredWhere`, `withAggregate`-style ordering → `OrderByCount/Sum/Avg/Min/Max`.
 - Aggregate target fields must exist on the model: `CommentsCount *int \`model:"count"\``, `PostsVotes *int64 \`model:"sum=posts.votes"\``, `avg=`, `min=`, `max=`, `HasPosts *bool \`model:"exists=posts"\`` (missing field → panic naming the tag).
-**Gotchas:** NO lazy loading ever: `post.User.Name` without `With("user")` panics (nil deref); ranging an unloaded `[]Comment` silently yields nothing. Also: `OrWhere` on a `model.Related` query escapes the parent constraint; wrap in `WhereGroup`. `withWhereHas`, `$with` default eager loads, `preventLazyLoading`: NOT FOUND (not needed / not available).
+**Gotchas:** NO lazy loading ever: `post.User.Name` without `With("user")` panics (nil deref); ranging an unloaded `[]Comment` silently yields nothing. Also: `OrWhere` on a `model.Related` query escapes the parent constraint; wrap in `WhereGroup`. `$with` default eager loads, `preventLazyLoading`: NOT FOUND (not needed / not available).
 
 ## Related writes (create via relation, associate, attach/detach/sync)  (docs: model-relationships.md)
 ```php
 $post->comments()->create([...]); $post->user()->associate($u); $post->tags()->attach($ids, ['pinned'=>true]); ->sync($ids); ->syncWithoutDetaching($ids); ->toggle($ids); ->updateExistingPivot($id, [...])
 ```
 ```go
-err := model.CreateRelated(r, &post, "comments", &comment)          // sets post_id (and morph type)
-err = model.CreateManyRelated(r, &post, "tags", tags)               // m:n: inserts rows + join rows in one tx
-model.Associate(&post, "user", r.User[models.User]())               // no error, no query; then model.Create/Save
-err = model.Attach(r, &post, "tags", tag1, tag2)                    // models or IDs; duplicate → unique-index error
-err = model.AttachWith(r, &user, "roles", map[int64]db.Values{role.ID: {"level": "admin"}})
-n, err := model.Detach(r, &post, "tags", tag)                       // (int64, error)
-changes, err := model.Sync(r, &post, "tags", form.TagIDs)           // model.Changes{Attached, Detached, Updated}
+// the relation name is the last argument, needed only when two relations fit the type
+err := model.CreateRelated(r, &post, &comment)                      // sets post_id (and morph type)
+err = model.CreateManyRelated(r, &post, tags)                       // m:n: inserts rows + join rows in one tx
+model.Associate(&post, r.User[models.User]())                       // no error, no query; then model.Create/Save
+err = model.Relate(&post, &comment)                                 // sets the key without saving
+err = model.Attach(r, &post, &tag1, &tag2)                          // models; duplicate → unique-index error
+err = model.AttachTo(r, &post, "tags", form.TagIDs...)              // IDs need the name
+err = model.AttachWith(r, &user, map[int64]db.Values{role.ID: {"level": "admin"}}, "roles")
+changes, err := model.AttachMissingTo(r, &post, "tags", form.TagIDs...) // syncWithoutDetaching; also AttachMissing, AttachMissingWith
+n, err := model.Detach(r, &post, &tag)                              // (int64, error); DetachFrom(r, &post, "tags", ids...)
+changes, err = model.Sync(r, &post, "tags", form.TagIDs)            // Sync, SyncWith, Toggle keep the name here; model.Changes{Attached, Detached, Updated}
 changes, err = model.SyncWith(r, &user, "roles", map[int64]db.Values{...})
 changes, err = model.Toggle(r, &post, "tags", []int64{a, b})
-err = model.UpdateJoinRow(r, &user, "roles", role.ID, db.Values{"level": "member"})
+err = model.UpdateJoinRow(r, &user, role.ID, db.Values{"level": "member"}, "roles")
 ```
-**Gotchas:** `syncWithoutDetaching` NOT FOUND: `Attach` only the IDs missing from `model.Related[models.Tag](&post, "tags").Pluck[int64](ctx, "id")`. `dissociate()`: NOT FOUND (set FK field to nil + `model.Save`). `push()`/`saveMany`: NOT FOUND (`CreateManyRelated`). Through relationships can't be written. Writes through a `scope=`-filtered relationship don't set the scope's columns. `Attach` doesn't dedupe.
+**Gotchas:** `dissociate()`: NOT FOUND (set FK field to nil + `model.Save`). `push()`/`saveMany`: NOT FOUND (`CreateManyRelated`). Through relationships can't be written. Writes through a `scope=`-filtered relationship don't set the scope's columns. `Attach` doesn't dedupe; `AttachMissing*` does.
 
 ## Database: connections, raw queries, transactions  (docs: database.md)
 ```php
@@ -1925,19 +1968,20 @@ res, err := db.Exec(ctx, "insert into users (name, email) values ?", db.Rows(use
 for s, err := range db.Cursor[Subscriber](ctx, "select * from subscribers order by id") { ... }
 err = db.Transaction(ctx, func(ctx context.Context) error { /* pass THIS ctx */ return nil })
 order, err := db.TransactionValue(r, func(ctx context.Context) (models.Order, error) { ... })
-err = db.TransactionWithAttempts(ctx, 3, fn)            // retries deadlock/lock timeout
+err = db.TransactionWithAttempts(ctx, 3, fn)            // retries deadlock/lock timeout; after a MySQL deadlock the transaction is over, later queries in it return the error
 err = db.AfterCommit(ctx, func(ctx context.Context) error { ... })
 reporting := db.Connection(r, "reporting")              // context for a named connection
 if db.From(ctx).Dialect() == db.Postgres { ... }        // db.Postgres, db.MySQL, db.MariaDB, db.SQLite
 if db.IsUniqueViolation(err) { return web.Invalid("email", "taken") }  // db.FailureOf(err) == db.ForeignKeyViolation ...
 ```
-**Files:** `.env` `DATABASE_URL=postgres://...|mysql://...|mariadb://...|sqlite:storage/database.sqlite`; named connections in `bootstrap/app.go` `configure(cfg *config.Config, env *config.Env)` → `cfg.Database.Connections = map[string]config.Connection{...}`; `DB_CONNECTION`, `DB_MAX_CONNECTIONS` (default 10), `DB_TIME_PRECISION` (default 6), `DB_READ_HOSTS`, `DB_WRITE_URL`, `DB_STICKY`.
+**Files:** `.env` `DATABASE_URL=postgres://...|mysql://...|mariadb://...|sqlite:storage/database.sqlite`; named connections in `bootstrap/app.go` `configure(cfg *config.Config, env *config.Env)` → `cfg.Database.Connections = map[string]config.Connection{...}`; `DB_CONNECTION`, `DB_MAX_CONNECTIONS` (default 10), `DB_TIME_PRECISION` (default 6), `DB_READ_HOSTS`, `DB_WRITE_URL`, `DB_STICKY` (true; PHP's `sticky` is off by default).
 **Gotchas:**
 - One `DATABASE_URL`, not `DB_HOST/DB_PORT/DB_DATABASE/...` (PHP .env keys must be folded into a URL; percent-encode passwords). `mariadb://` scheme for MariaDB.
 - Context is the connection AND the transaction: a write given `r` instead of the closure's `ctx` runs OUTSIDE the transaction. Nested `db.Transaction` = savepoint. Goroutines need `db.Concurrent(ctx)`; post-rollback writes need `db.Outside(ctx)`; queries inside a `db.Cursor` loop in a tx fail with `db.ErrCursorOpen`.
 - `?` placeholders everywhere (Postgres renumbered to `$n`); raw `*db.DB` `ExecContext`/`QueryContext` use driver-native placeholders and `sql.ErrNoRows`.
 - Every `time.Time` is written in UTC and read in UTC. Named `:bindings`: NOT FOUND.
 - SQLite: foreign keys turned ON automatically; single writer.
+- A query whose connection drops is sent again once, writes included (not inside a transaction). Give a write that must not run twice a unique index.
 - Query logging: `LOG_LEVEL=debug`; listener: `Options.QueryListener func(ctx context.Context, q db.ExecutedQuery)`.
 
 ## Query builder  (docs: queries.md)
@@ -1965,9 +2009,10 @@ _, err = model.Upsert(ctx, products, []string{"sku"}, "name", "price")   // mode
 **Gotchas:**
 - `Get[T]`, `Sum[V]` etc. are generic methods; the type is mandatory (`Get[Post](r)`).
 - `Where(col, op, val)`: only `=`, `<>`/`!=`, `<`, `<=`, `>`, `>=`, `like`, `not like`; others fail at run time → `WhereRaw`.
-- `like` is case-sensitive on Postgres; `WhereLike(col, pattern, caseSensitive bool)` normalizes, but does NOT escape `%`/`_` in the pattern (source: db/query.go:791). Escape user input yourself.
+- `like` is case-sensitive on Postgres; `WhereLike(col, pattern, caseSensitive bool)` normalizes, but does NOT escape `%`/`_` in the pattern, as in PHP. For text the user typed, `WhereContains(col, text)` (and `WhereContainsIf`) escapes them and ignores case.
 - `WhereIn` with an empty slice = no rows; `db.In([]T{})` in raw SQL = error.
 - Update/Delete with joins/order/limit = error (use `WhereIn("id", subquery)`). Query-builder writes never set timestamps.
+- MySQL and MariaDB ignore the conflict columns of `Upsert`. A conflict on another unique index is an error in Go, where PHP updates that row.
 - `Truncate` fails on FK-referenced tables on Postgres/MySQL. `whereFullText` needs `table.FullText(...)`; no SQLite full-text. MySQL full-text can't see uncommitted (test) rows.
 - `chunkById` = `ChunkByID[T](ctx, size, "id")` on `db.Query` (column arg) vs `ChunkByID(ctx, size)` on `model.Builder`.
 - `ToSQL(ctx)` = `toSql()`. `dd()`/`dump()`: NOT FOUND. `whereAny/whereAll`: NOT FOUND (use `WhereGroup`).
@@ -2007,6 +2052,36 @@ CLI: `laravel make:migration create_posts_table [--create=posts|--table=posts]`,
 - `migrate` holds a DB lock (Postgres advisory lock `0x6c61726176656c`) so concurrent deploys run each migration once.
 - Squash: `schema:dump` needs `pg_dump`/`psql`, `mysqldump`/`mysql`, or `sqlite3` CLIs on the machine. A PHP `database/schema/*-schema.sql` is named per connection (`pgsql-schema.sql`, `mysql-schema.sql`); Go expects `default-schema.sql` (or `<DB_CONNECTION>-schema.sql`).
 
+## Existing PHP database
+
+**A new Go app can't migrate a PHP database as it is.** The users migration has PHP's name and counts as run. The skeleton's sessions, cache and jobs migrations have other names than PHP's, so they run, and `migrate` stops at the first one: `table "sessions" already exists`. PHP's tables have other column types (integer times, `uuid`/`exception`), so the Go app can't use them either.
+
+Give the framework's tables names of their own. Nothing of PHP's is dropped or changed, and PHP keeps running on the same database, so you can go back.
+
+1. Work on a copy of the database first.
+2. Set the names in `bootstrap/app.go` (`Configure: configure`). The jobs batch tables have no environment variable, so do it in code:
+```go
+func configure(cfg *config.Config, env *config.Env) {
+	cfg.Session.Table = "go_sessions"
+	cfg.Cache.Table, cfg.Cache.LockTable = "go_cache", "go_cache_locks"
+	jobs := cfg.Queue.Connections["database"]
+	jobs.Table = "go_jobs"
+	cfg.Queue.Connections["database"] = jobs
+	cfg.Queue.Failed.Table = "go_failed_jobs"
+	cfg.Queue.Batches.Table, cfg.Queue.Batches.JobsTable = "go_job_batches", "go_job_batch_jobs"
+}
+```
+3. Keep the skeleton's migrations. They read these names and create the `go_*` tables.
+4. Port every PHP migration under its PHP file name, so it counts as run.
+5. `migrate:status`: PHP's own cache and jobs migrations show `ran, not registered`, the three skeleton ones `pending, out of order`, and your app's migrations as ran. A pending app migration means its name differs from PHP's: fix the name before you migrate.
+6. `migrate --force`, then run it again: `No pending migrations found.`
+
+Tested with a Laravel 13.50.0 SQLite database that had users, jobs, sessions, cache rows and tokens: three migrations ran, every PHP table was identical before and after, and PHP still read the database and ran its queued job. Not tested on MySQL or PostgreSQL. MySQL commits each `create table` by itself, so a failed `migrate` there can leave some tables behind.
+
+- Other PHP tables the framework also wants: `features` (Pennant; same shape, so leave `feature.CreateTable` out, or set `cfg.Features.Table`), `personal_access_tokens` ([API tokens](#api-tokens-sanctum--docs-api-authenticationmd)), `agent_conversations` ([AI SDK](#ai-sdk-laravelai--docs-aimd)).
+- An app on `redis`, `file` or `memory` drivers can remove the migration of each table it doesn't use. Failed jobs and batches are in the database on every driver but `cloud`.
+- After the cutover, when nobody will go back to PHP, the user may drop PHP's `sessions`, `cache`, `cache_locks`, `jobs`, `failed_jobs`, `job_batches` and `password_reset_tokens`. Their decision, not part of the port.
+
 ## Schema builder  (docs: schema.md)
 ```php
 $table->id(); $table->foreignId('user_id')->constrained()->cascadeOnDelete(); $table->string('email')->unique(); $table->decimal('price', 8, 2)->default(0); $table->json('meta')->nullable(); $table->index(['a','b']);
@@ -2031,15 +2106,15 @@ err = schema.Rename(ctx, "a", "b"); err = schema.Drop(ctx, "t"); err = schema.Dr
 has, err := schema.HasColumn(ctx, "users", "email") // HasTable, HasColumns, HasIndex, HasUnique, HasView, Tables, Columns, Indexes, ForeignKeys, Types
 err = schema.WithoutForeignKeyConstraints(ctx, func(ctx context.Context) error { ... })
 ```
-Column methods: `ID`, `Increments/BigIncrements/MediumIncrements/SmallIncrements/TinyIncrements`, `Integer/BigInteger/MediumInteger/SmallInteger/TinyInteger`, `Float`, `Double`, `Decimal`, `Boolean`, `Char`, `String`, `TinyText/Text/MediumText/LongText`, `Enum`, `Set`, `JSON`, `JSONB`, `Date`, `Time`, `TimeTZ`, `DateTime`, `Timestamp`, `Year`, `Binary`, `UUID`, `ULID`, `ForeignID/ForeignUUID/ForeignULID`, `IPAddress`, `MACAddress`, `Geometry`, `Geography`, `Vector(name, dims)`. Modifiers: `Nullable`, `Default`, `UseCurrent`, `UseCurrentOnUpdate`, `StoredAs`, `VirtualAs`, `Unsigned`, `AutoIncrement`, `StartingValue`, `Length`, `Precision`, `Comment`, `Charset`, `Collation`, `After`/`First`, `Invisible`, `Instant`, `Lock(schema.LockNone|LockShared)`, `Primary/Unique/Index/FullText/SpatialIndex`, `Change`, `Using` (pg cast). FK actions: `CascadeOnDelete/Update`, `RestrictOnDelete/Update`, `NullOnDelete/Update`, `NoActionOnDelete/Update`, `Deferrable`. Drops: `DropColumn`, `DropTimestamps`, `DropSoftDeletes`, `DropRememberToken`, `DropMorphs`, `DropPrimary`, `DropUnique`, `DropIndex`, `DropFullText`, `DropSpatialIndex`, `DropVectorIndex`, `DropForeign`, `DropConstrainedForeignID`, `DropCheck`, `RenameIndex`.
-Framework tables (pass as `Run` directly or call from a migration): `cache.CreateTables` (cache, cache_locks), `queue.CreateTables` (jobs, failed_jobs, job_batches, job_batch_jobs), `session.CreateTable` (sessions), `feature.CreateTable` (features), `workflow.CreateTables` (5 `workflow_*`).
+Column methods: `ID`, `Increments/BigIncrements/MediumIncrements/SmallIncrements/TinyIncrements`, `Integer/BigInteger/MediumInteger/SmallInteger/TinyInteger`, `Float`, `Double`, `Decimal`, `Boolean`, `Char`, `String`, `TinyText/Text/MediumText/LongText`, `Enum`, `Set`, `JSON`, `JSONB`, `Date`, `Time`, `TimeTZ`, `DateTime`, `Timestamp`, `TimestampTZ`, `Year`, `Binary`, `UUID`, `ULID`, `ForeignID/ForeignUUID/ForeignULID`, `IPAddress`, `MACAddress`, `Geometry`, `Geography`, `Vector(name, dims)`. Modifiers: `Nullable`, `Default`, `UseCurrent`, `UseCurrentOnUpdate`, `StoredAs`, `VirtualAs`, `Unsigned`, `AutoIncrement`, `StartingValue`, `Length`, `Precision`, `Comment`, `Charset`, `Collation`, `After`/`First`, `Invisible`, `Instant`, `Lock(schema.LockNone|LockShared)`, `Primary/Unique/Index/FullText/SpatialIndex`, `Change`, `Using` (pg cast). FK actions: `CascadeOnDelete/Update`, `RestrictOnDelete/Update`, `NullOnDelete/Update`, `NoActionOnDelete/Update`, `Deferrable`. Drops: `DropColumn`, `DropTimestamps`, `DropSoftDeletes`, `DropRememberToken`, `DropMorphs`, `DropPrimary`, `DropUnique`, `DropIndex`, `DropFullText`, `DropSpatialIndex`, `DropVectorIndex`, `DropForeign`, `DropConstrainedForeignID`, `DropCheck`, `RenameIndex`.
+Framework tables (pass as `Run` directly or call from a migration): `cache.CreateTables` (cache, cache_locks), `queue.CreateTables` (jobs, failed_jobs, job_batches, job_batch_jobs), `session.CreateTable` (sessions), `feature.CreateTable` (features), `auth.CreateTokensTable` (personal_access_tokens, **not Sanctum's shape**), `ai.CreateTables` (agent_conversations, agent_conversation_messages), `workflow.CreateTables` (5 `workflow_*`). Each fails when the table exists.
 **Gotchas:**
 - Each `schema.*` call executes immediately and returns `error`: check each one.
 - `String` = varchar(255) via `.Length(n)` (no `string('x', 64)` second arg). `Decimal(name, total, places)` has no defaults.
-- `Timestamp`/`DateTime` = Postgres `timestamp(6) without time zone`, MySQL `datetime(6)`, SQLite `datetime` (source: db/schema_grammar.go:690). `timestampTz`/`timestampsTz`/`dateTimeTz`/`softDeletesTz`, `morphs` with custom index name, `foreignIdFor`, `uuid('id')->primary()` helper `uuid()` w/o name, `rememberToken` length param: NOT FOUND (`TimeTZ` exists only for time-of-day).
+- `Timestamp`/`DateTime` = Postgres `timestamp(6) without time zone`, MySQL `datetime(6)`, SQLite `datetime` (source: `db/schema_grammar.go`). `timestampTz`, `timestampsTz` and `softDeletesTz` are `TimestampTZ`, `TimestampsTZ` and `SoftDeletesTZ`. `dateTimeTz`, `morphs` with custom index name, `foreignIdFor`, `uuid('id')->primary()` helper `uuid()` w/o name, `rememberToken` length param: NOT FOUND.
 - Index name `{table}_{columns}_{kind}`, FK `{table}_{columns}_foreign` (same as PHP). Renaming a table keeps old index/FK names.
 - SQLite alter/drop/FK changes rebuild the table automatically. Postgres `VirtualAs` needs PG 18+.
-- `password_reset_tokens` table helper: NOT FOUND; reset tokens live in the cache (source: auth/passwords.go:94, key `password_reset:web:<id>`).
+- `password_reset_tokens` table helper: NOT FOUND; reset tokens live in the cache (source: `auth/passwords.go` `resetEntry`, key `password_reset:web:<id>`).
 
 ## Seeders  (docs: seeding.md)
 ```php
@@ -2053,7 +2128,7 @@ var All = []laravel.Seeder{
 }
 func users(ctx context.Context) error {
 	if err := laravel.CallSeeder(ctx, "roles"); err != nil { return err } // runs at most once per db:seed
-	_, err := factories.User.Has("posts", 5, factories.Post).CreateMany(ctx, 10)
+	_, err := factories.User.Has(5, factories.Post).CreateMany(ctx, 10)
 	return err
 }
 // bootstrap/app.go: laravel.Options{ Seeders: seeders.All }
@@ -2071,7 +2146,7 @@ package factories
 
 var Post = factory.New(func(fake *factory.Faker) models.Post {
 	return models.Post{Title: fake.Sentence()}
-}).For("user", User)                                       // parent created per post unless caller supplies one
+}).For(User)                                               // parent created per post unless caller supplies one
 
 func Published(fake *factory.Faker, p *models.Post) { p.PublishedAt = new(fake.Now().AddDate(0, 0, -1)) } // state
 func Titled(t string) func(*factory.Faker, *models.Post) { return func(_ *factory.Faker, p *models.Post) { p.Title = t } }
@@ -2080,20 +2155,20 @@ var Admin = User.AfterCreating(func(ctx context.Context, u *models.User) error {
 
 // in seeders (ctx + error):
 u, err := factories.User.Create(ctx, func(u *models.User) { u.Name = "Taylor" })
-us, err := factories.User.Has("posts", 3, factories.Post).CreateMany(ctx, 10)
+us, err := factories.User.Has(3, factories.Post).CreateMany(ctx, 10)
 err = factories.Comment.Recycle(users, posts).InsertMany(ctx, 10_000)   // batched, no hooks/events/AfterCreating
 // in tests (no error, fails the test):
-user := client.Create(factories.User.HasOne("profile", factories.Profile))
-posts := client.CreateMany(3, factories.Post.For("user", user).Sequence(func(_ *factory.Faker, p *models.Post, i int) { ... }))
-post := client.Create(factories.Post.HasWith("tags", 2, factories.Tag, func(i int) db.Values { return db.Values{"pinned": i == 0} }))
-posts = client.CreateMany(5, factories.Post.Attach("tags", tags[0], tags[1]))  // AttachWith(rel, map[K]db.Values)
+user := client.Create(factories.User.HasOne(factories.Profile))
+posts := client.CreateMany(3, factories.Post.For(user).Sequence(func(_ *factory.Faker, p *models.Post, i int) { ... }))
+post := client.Create(factories.Post.HasWith(2, factories.Tag, func(i int) db.Values { return db.Values{"pinned": i == 0} }))
+posts = client.CreateMany(5, factories.Post.Attach(tags[0], tags[1]))  // AttachTo("tags", ids...), AttachWith(map[K]db.Values, "tags")
 draft := client.Make(factories.Post)                                         // not inserted, no parents
 ```
 Faker (`*factory.Faker`): `Name`, `FirstName`, `LastName`, `UserName`, `Email`, `Word`, `Words(n)`, `Slug`, `Sentence`, `Paragraph`, `Paragraphs(n)`, `Number(min,max)`, `Decimal(min,max,places)`, `Float`, `Boolean(pct)`, `Pick(...)`, `Past(d)`, `Future(d)`, `Between`, `PastDate`, `FutureDate`, `DateBetween`, `Company`, `StreetAddress`, `City`, `State`, `PostalCode`, `Country`, `CountryCode`, `PhoneNumber`, `URL`, `IPv4`, `IPv6`, `UUID`, `ULID`, `Alphanumeric(n)`, `Password()` (bcrypt of "password", hashed once), `Now()`, `Unique()`.
 **Files:** `database/factories/<model>.go`, package `factories`, package-level `var`; states are plain funcs; nothing registered.
 **Gotchas:**
 - `new(expr)` (Go 1.26+) is used for pointer fields: `new(fake.Now())`.
-- Relationship args are snake_case relationship names (`"user"`, `"posts"`); wrong name/kind panics. `For` with a zero-ID model panics.
+- The relationship name (`"user"`, `"posts"`) is an optional last argument: `For(user, "author")`. Give it when two relations have the same type; a wrong name or kind panics. `For` with a zero-ID model panics.
 - `count()` is the `CreateMany(count, ...)` arg, not a factory method. States/overrides are typed funcs, not arrays.
 - Times in states must come from `fake.Now()/Past/Future` (follows test time travel), never `time.Now()`.
 - Test faker seeded from the test name (repeatable); seeders share one faker per run; custom seed via `factory.WithFaker(ctx, &factory.Faker{Hasher: hash.From(ctx), Seed: 42})`.
@@ -2133,7 +2208,7 @@ package feature_test
 func TestUsersCanDeleteTheirPosts(t *testing.T) {
 	client := tests.New(t)                                   // app + RefreshDatabase (tests/tests.go)
 	user := client.Create(factories.User)
-	post := client.Create(factories.Post.For("user", user))
+	post := client.Create(factories.Post.For(user))
 
 	client.ActingAs(&user).Delete(fmt.Sprintf("/posts/%d", post.ID)).AssertRedirect("/posts")
 	client.AssertModelMissing(&post)
@@ -2170,8 +2245,10 @@ class User extends Authenticatable { protected $hidden = ['password', 'remember_
 // config/auth.php 'guards' => ['web' => ['driver' => 'session', 'provider' => 'users']]
 ```
 ```go
-// models/user.go (skeleton)
+// models/user.go (skeleton, plus model.Model)
 type User struct {
+	model.Model
+
 	ID              int64      `json:"id"`
 	Name            string     `json:"name"`
 	Email           string     `json:"email"`
@@ -2182,6 +2259,16 @@ type User struct {
 	UpdatedAt       time.Time  `json:"updated_at"`
 }
 
+// auth.Authenticatable, with value receivers
+func (u User) AuthIdentifier() string { return strconv.FormatInt(u.ID, 10) }
+func (u User) AuthPassword() string   { return u.Password }
+func (u User) AuthRememberToken() string {
+	if u.RememberToken == nil {
+		return ""
+	}
+	return *u.RememberToken
+}
+
 func CurrentUser(ctx context.Context) *User { return auth.User[User](ctx) }
 
 // bootstrap/app.go (skeleton already has this)
@@ -2190,7 +2277,7 @@ Middleware: func(m *laravel.Middleware, cfg *config.Config) {
 	// m.Web.Append(auth.Session[models.User]{Username: "username"}) // login by another column
 },
 ```
-- Fields are read **by name** via reflection: `ID`, `Password` (bcrypt hash), `RememberToken` (`string` or `*string`); verification also reads `Email` + `EmailVerifiedAt` (or a bool `EmailVerified`). Source: `auth/auth.go` package doc, `auth/users.go`.
+- The user model implements `auth.Authenticatable` (the three methods above). A PHP app with another password column or key returns it there. Email verification needs `auth.MustVerifyEmail` too (below).
 - Migration: `table.String("password")`, `table.RememberToken()`, `table.Timestamp("email_verified_at").Nullable()`.
 - `json:"-"` replaces `$hidden`. Keep it on every secret field.
 - **One** `auth.Session` per app, for one user type. Multiple guards / admin guard: NOT FOUND. Docs: put roles on `User` and check them in abilities.
@@ -2202,15 +2289,15 @@ type Users struct{ auth.ModelUsers[User] }
 
 func (Users) Find(ctx context.Context, id string) (*User, error) {
 	user, err := model.Query[User]().WhereNull("suspended_at").Find(ctx, id)
-	return auth.Found(&user, err)
+	return &user, err // db.IsNotFound errors count as "no user"
 }
 func (Users) FindForLogin(ctx context.Context, email string) (*User, error) { /* same with Where("email","=",email).First(ctx) */ }
 
 // bootstrap/app.go Options
 Users: []laravel.UserProvider{laravel.Users[models.User](models.Users{})},
 ```
-- Interface `auth.Users[U]`: `Find(ctx, id string)`, `FindForLogin(ctx, login string)`, `UpdatePassword(ctx, user, hash string)`, `UpdateRememberToken(ctx, user, token string)`. Optional `auth.EmailVerifier[U]` (`MarkEmailAsVerified`). `Find`/`FindForLogin` must return `nil, nil` on no match; `auth.Found(&user, err)` maps `sql.ErrNoRows` → `nil, nil`.
-- `Find` runs on **every request**; returning nil logs the user out (suspension takes effect next request).
+- Interface `auth.Users[U]`: `Find(ctx, id string)`, `FindForLogin(ctx, login string)`, `UpdatePassword(ctx, user, hash string)`, `UpdateRememberToken(ctx, user, token string)`. Optional `auth.EmailVerifier[U]` (`MarkEmailAsVerified`). `Find`/`FindForLogin` return the query's error as it is, or `auth.ErrUserNotFound`, when no user matches.
+- `Find` runs on **every request**; finding no user logs the user out (suspension takes effect next request).
 
 ### Login / attempt / remember / logout
 ```php
@@ -2234,7 +2321,8 @@ err = auth.Logout(r)                                        // clears session, n
 - Session keys: `_auth.web.id` (`session.UserIDKey`) + `_auth.web.fingerprint`; PHP's `login_web_<sha1>` is not read.
 - Custom failure flow: `web.Invalid("email", "...")` returns a field error response.
 - `auth.RedirectIntended*` reads session key `url.intended` (same key as PHP).
-- Throttle the login route yourself (rate-limiting.md); no built-in login throttle.
+- **Login throttling is on by default**: 5 attempts a minute per login and IP address, then a 429 (`Too many login attempts. Please try again in :seconds seconds.`). Port Breeze's and Fortify's limiter to nothing, or attempts count twice. For another limit use `auth.AttemptThrottled(r, login, password, remember, rate.PerMinute(10))`. `auth.Validate` has the same limit.
+- After sign-up, dispatch `auth.Registered[models.User]{User: user}` and then call `auth.Login`. Other events: `auth.LoggedIn`, `LoggedOut`, `LoginFailed`, `LoginThrottled`, `PasswordReset`, `EmailVerified`.
 
 ### Current user (replaces `Auth::user()`, `$request->user()`, `auth()->id()`, `Auth::check()`)
 ```go
@@ -2261,39 +2349,166 @@ route.Middleware(auth.RedirectIfAuthenticated{}).Group(func(route *routing.Route
 
 ### Password change / logout other devices
 ```php
-Auth::logoutOtherDevices($password); $user->update(['password' => Hash::make($new)]);
+Auth::logoutOtherDevices($password); Auth::logoutCurrentDevice(); Auth::viaRemember(); $user->update(['password' => Hash::make($new)]);
 ```
 ```go
 rule.Field(&f.CurrentPassword, rule.Required, auth.CurrentPassword) // replaces 'current_password' rule
 if err := auth.UpdatePassword(r, form.Password); err != nil { return web.Fail(err) } // hashes + stores
+err = auth.LogoutOtherDevices(r, form.Password); err = auth.LogoutCurrentDevice(r); ok := auth.ViaRemember(r)
 ```
 - Any stored-hash change (even from a command) logs out every other session and remember cookie (fingerprint check per request). PHP needs `AuthenticateSession` for this; here it's always on.
 
-### API tokens / request guards (replaces Sanctum, `auth:sanctum`, `Auth::viaRequest`)
+### Request guards (replaces `Auth::viaRequest`, `token` guards)
+For Sanctum see [API tokens](#api-tokens-sanctum--docs-api-authenticationmd).
 ```php
-Route::middleware('auth:sanctum')->get('/me', fn (Request $r) => $r->user());
+Route::middleware('auth:api')->get('/me', fn (Request $r) => $r->user());
 ```
 ```go
 // handlers/apitokens/apitokens.go
 func User(r *web.Request) (*models.User, error) {
 	token := r.BearerToken()
-	if token == "" { return nil, nil }
+	if token == "" { return nil, auth.ErrUserNotFound }
 	sum := sha256.Sum256([]byte(token))
 	user, err := model.Query[models.User]().Where("api_token", "=", hex.EncodeToString(sum[:])).First(r)
-	return auth.Found(&user, err)
+	return &user, err
 }
 // routes/api.go
 route.Middleware(auth.Via(apitokens.User)).Get("/me", users.Me)
+route.Middleware(auth.Via(apitokens.User).Optional()).Get("/posts", posts.Index) // guests allowed, r.User is nil for them
+auth.Via(apitokens.User).Or(partners.User)   // try another guard
+auth.Via(apitokens.User).OrSession()         // then the session: web routes, or API routes with m.StatefulAPI
 ```
-- No Sanctum: no `personal_access_tokens` table, no `createToken`, no abilities/`tokenCan`, no SPA cookie auth: **NOT FOUND in docs**. Port recipe for Sanctum tokens: keep the PHP table, write a guard that splits the bearer `"{id}|{plaintext}"`, looks up the row by `id`, and compares `hex(sha256(plaintext))` to the `token` column (Sanctum's storage format), then loads `tokenable_id`. Token minting: write it yourself (`crypto/rand` + sha256).
-- Guard returns `nil, nil` → 401 (`ErrUnauthenticated`); a non-nil error → `web.Fail(err)` (500 unless it carries a status).
+- `auth.ErrUserNotFound` or the query's not-found error → 401 (`ErrUnauthenticated`); another error → `web.Fail(err)` (500 unless it carries a status).
 - `auth.Via` routes have no session: `Attempt`/`Login`/`Logout`/`UpdatePassword` return errors there. `ActingAs` in tests skips the guard.
 
 ### Password confirmation (`password.confirm` middleware, `RequirePassword`)
-- **NOT FOUND in docs** (no middleware, no `password.confirmed_at`). Port: a form with `auth.CurrentPassword`, store a timestamp with `r.Session().Put(...)`, and a small middleware of your own that checks it.
+```go
+route.Get("/confirm-password", passwords.ShowConfirm).Name("password.confirm")
+route.Middleware(auth.RequirePassword{}).Get("/billing", billing.Show) // 3 hours; auth.RequirePassword{Within: 15 * time.Minute}
+if err := auth.ConfirmPassword(r, form.Password); err != nil { return web.Fail(err) }
+return auth.RedirectIntendedRoute("dashboard")
+```
+- HTML requests go to the route named `password.confirm`; JSON requests get **423**, as in PHP. In tests: `client.ActingAs(&user).PasswordConfirmed()`.
 
 **Files:** `models/user.go`, `models/users.go` (optional provider), `bootstrap/app.go` (`auth.Session`, `Users`), `routes/web.go`, `handlers/sessions/`, `handlers/registrations/`, `handlers/apitokens/`.
-**Gotchas:** every auth function takes `r`/ctx (no facade); errors returned, pass to `web.Fail`; generics name the user type (`auth.Validate[models.User]`, `r.User[models.User]()`); `transform:"lowercase"` on email fields because PG/SQLite compare case-sensitively; tests: `client.ActingAs(&user)`, `AssertAuthenticated`, `AssertAuthenticatedAs(&user)`, `AssertGuest`, `AssertCookiePresent("remember_web")` (ActingAs requests count as guest in these assertions).
+**Gotchas:** every auth function takes `r`/ctx (no facade); errors returned, pass to `web.Fail`; generics name the user type (`auth.Validate[models.User]`, `r.User[models.User]()`); `transform:"lowercase"` on email fields because PG/SQLite compare case-sensitively; tests: `client.ActingAs(&user)`, `.WithScopes("orders:read")`, `AssertAuthenticated`, `AssertAuthenticatedAs(&user)`, `AssertGuest`, `AssertCookiePresent("remember_web")` (ActingAs requests count as guest in these assertions).
+
+## API tokens (Sanctum)  (docs: api-authentication.md)
+
+**First decide what happens to the tokens clients already hold.** The framework has its own personal access tokens, but they are not Sanctum's:
+
+| | Sanctum | Built in |
+|---|---|---|
+| Bearer value | `<id>\|<plain text>` | one word, no `\|` |
+| Columns | `tokenable_type`, `tokenable_id`, `abilities`, `updated_at` | `user_id`, `scopes` |
+| Table | `personal_access_tokens` | `personal_access_tokens`, and the name can't be changed (`auth/tokens.go`, `tokensTable`) |
+
+- **Live Sanctum tokens must keep working** (the usual case, and the only one that lets you roll back to PHP): keep Sanctum's table and use the guard below. Leave `m.Tokens` off and never register `auth.CreateTokensTable`: on this database it fails with `table "personal_access_tokens" already exists`.
+- **No Sanctum table** (a new database, or an app that never had API tokens): use the built-in tokens.
+- **All old tokens can stop working**: still a second table with the same name. Ask the user before you rename theirs. In one forward migration rename Sanctum's table *and* its index `personal_access_tokens_expires_at_index` (SQLite and PostgreSQL keep index names after a table rename, so the new table's index clashes), then call `auth.CreateTokensTable`.
+
+### Keep Sanctum's tokens
+Accepts the tokens PHP issued, and PHP accepts the ones it issues. Tested both ways with Sanctum 4.5.
+```go
+// models/personal_access_token.go
+type PersonalAccessToken struct {
+	model.Model
+
+	ID            int64
+	TokenableType string
+	TokenableID   int64
+	Name          string
+	Token         string
+	Abilities     *db.JSON[[]string]
+	LastUsedAt    *time.Time
+	ExpiresAt     *time.Time
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
+// handlers/sanctum/sanctum.go
+func User(r *web.Request) (*models.User, error) {
+	id, plain, hasID := strings.Cut(r.BearerToken(), "|")
+	if !hasID {
+		plain = id // tokens from before Sanctum put the ID in front
+	}
+	if plain == "" {
+		return nil, auth.ErrUserNotFound
+	}
+	sum := sha256.Sum256([]byte(plain))
+	hash := hex.EncodeToString(sum[:])
+
+	tokens := model.Query[models.PersonalAccessToken]()
+	if hasID {
+		key, err := strconv.ParseInt(id, 10, 64)
+		if err != nil {
+			return nil, auth.ErrUserNotFound
+		}
+		tokens = tokens.WhereEq("id", key)
+	} else {
+		tokens = tokens.WhereEq("token", hash)
+	}
+	token, err := tokens.First(r)
+	if err != nil {
+		return nil, err // not found is a 401
+	}
+	if subtle.ConstantTimeCompare([]byte(token.Token), []byte(hash)) != 1 ||
+		token.TokenableType != `App\Models\User` || // or the alias from PHP's morph map
+		token.ExpiresAt != nil && date.IsPast(r, *token.ExpiresAt) {
+		return nil, auth.ErrUserNotFound
+	}
+	user, err := model.Find[models.User](r, token.TokenableID)
+	if err != nil {
+		return nil, err
+	}
+	if token.Abilities != nil {
+		user.TokenAbilities = token.Abilities.V // TokenAbilities []string `json:"-" db:"-"`
+	}
+	return &user, model.Update(r, &token, db.Values{"last_used_at": date.Now(r)})
+}
+
+// createToken()
+func Issue(ctx context.Context, user *models.User, name string, abilities ...string) (string, error) {
+	secret := str.Random(40)
+	plain := fmt.Sprintf("%s%08x", secret, crc32.ChecksumIEEE([]byte(secret)))
+	sum := sha256.Sum256([]byte(plain))
+	token := models.PersonalAccessToken{
+		TokenableType: `App\Models\User`, TokenableID: user.ID, Name: name,
+		Token: hex.EncodeToString(sum[:]), Abilities: &db.JSON[[]string]{V: abilities},
+	}
+	if err := model.Create(ctx, &token); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%d|%s", token.ID, plain), nil
+}
+```
+- Routes: `auth.Via(sanctum.User)` for `auth:sanctum`. An SPA that also uses session cookies (`statefulApi()`): set `m.StatefulAPI = true` and use `auth.Via(sanctum.User).OrSession()`.
+- `tokenCan('x')` is true when the abilities hold `*` or `x`; for a session login it is always true. Check it in a small method on `User`.
+- Read `config/sanctum.php`: `expiration` (minutes) also expires tokens by `created_at`, and `token_prefix` goes in front of the secret.
+
+### Built-in tokens
+```go
+m.Tokens = true                                                  // bootstrap/app.go, next to m.Web.Append(auth.Session[models.User]{})
+func createTokensTable(ctx context.Context) error { return auth.CreateTokensTable(ctx) } // migration
+token, err := auth.CreateToken(r, user, "cli", auth.WithScopes("orders:read"), auth.ExpiresIn(30*24*time.Hour)) // token.PlainText() once
+route.Middleware(auth.Authenticate{}, auth.RequireScopes("orders:read")).Get("/orders", orders.Index) // routes/api.go
+auth.TokenCan(r, "orders:read"); auth.CurrentToken(r); auth.Tokens(r, user); auth.FindToken(r, user, id); auth.RevokeAllTokens(r, user)
+```
+- Without `auth.WithScopes` a token has every scope, like Sanctum's default `['*']`. `m.TokenPrefix` replaces `token_prefix`. Schedule `auth:prune-tokens` for `sanctum:prune-expired`.
+- A cookie SPA needs `m.StatefulAPI = true` and no tokens. Write the `/sanctum/csrf-cookie` route yourself: a `GET` in `routes/web.go` that returns `web.NoContent()`. Keep PHP's path if the frontend calls it.
+
+## Two-factor authentication (Fortify)  (docs: two-factor-authentication.md)
+```go
+TwoFactor *crypt.Encrypted[auth.TwoFactorCredentials] `json:"-"` // nullable text column two_factor
+func (u User) TwoFactorAccount() string { return u.Email }        // and TwoFactorCredentials()
+route.Get("/two-factor-challenge", twofactor.Show).Name("two-factor.challenge")
+err := auth.CompleteTwoFactorChallenge(r, form.Code) // after auth.Attempt returned auth.ErrTwoFactorRequired
+auth.EnableTwoFactor(r); auth.PendingTwoFactorSetup(r); auth.ConfirmTwoFactor(r, code); auth.RegenerateRecoveryCodes(r); auth.DisableTwoFactor(r)
+```
+**Gotchas:**
+- Fortify keeps `two_factor_secret`, `two_factor_recovery_codes` and `two_factor_confirmed_at`; here all of it is one encrypted `two_factor` column. Users keep their authenticator app only if you copy the secret across. No tool does that, and this skill has not tested a conversion: try it on a copy, or ask users to set it up again.
+- `auth.Attempt` asks for the code. **`auth.Login` skips it**; use `auth.LoginWithTwoFactor` for social logins and magic links.
+- A JSON login answers `{"two_factor": true}`, as Fortify does.
 
 ## Authorization  (docs: authorization.md)
 
@@ -2305,10 +2520,10 @@ class PostPolicy { public function update(User $u, Post $p): bool|Response { ...
 ```go
 // policies/post.go
 func UpdatePost(post *models.Post) auth.Ability[models.User] {
-	return func(user *models.User) error { return auth.Allow(user.ID == post.UserID) }
+	return func(ctx context.Context, user *models.User) error { return auth.Allow(user.ID == post.UserID) }
 }
 func CreatePost() auth.Ability[models.User] { ... }            // no-record ability
-func DeletePost(ctx context.Context, post *models.Post) auth.Ability[models.User] { ... } // needs DB
+func DeletePost(post *models.Post) auth.Ability[models.User] { ... } // query the database with the ability's ctx
 ```
 - No registration, no `Gate::define`, no policy auto-discovery: import `policies` and call the function. Name convention `ViewAnyPost`, `ViewPost`, `CreatePost`, `UpdatePost`, `DeletePost`, `RestorePost`, `ForceDeletePost`.
 - Skeleton skill alternatively puts abilities in `models/<model>.go` below the struct; either works.
@@ -2325,7 +2540,7 @@ return auth.Allow(cond)                        // nil or 403 "This action is una
 ### Guests (`?User $user` in policy)
 ```go
 func ViewPost(post *models.Post) auth.GuestAbility[models.User] {
-	return func(user *models.User) error { return auth.Allow(post.Published || user != nil && user.ID == post.UserID) }
+	return func(ctx context.Context, user *models.User) error { return auth.Allow(post.Published || user != nil && user.ID == post.UserID) }
 }
 ```
 - Plain `auth.Ability` denies guests (403) without running.
@@ -2336,9 +2551,9 @@ public function before(User $user): ?bool { return $user->isAdmin() ? true : nul
 ```
 ```go
 func orAdmin(ability auth.Ability[models.User]) auth.Ability[models.User] {
-	return func(user *models.User) error { if user.IsAdmin { return nil }; return ability(user) }
+	return func(ctx context.Context, user *models.User) error { if user.IsAdmin { return nil }; return ability(ctx, user) }
 }
-func UpdatePost(post *models.Post) auth.Ability[models.User] { return orAdmin(func(user *models.User) error { ... }) }
+func UpdatePost(post *models.Post) auth.Ability[models.User] { return orAdmin(func(ctx context.Context, user *models.User) error { ... }) }
 ```
 - `Gate::before` global hook: NOT FOUND. Wrap each ability explicitly; `Gate::after`: NOT FOUND.
 
@@ -2349,9 +2564,9 @@ $this->authorize('update', $post); Gate::allows('update', $post); $user->can('up
 ```go
 if err := auth.Authorize(r, policies.UpdatePost(&post)); err != nil { return web.Fail(err) }
 canDelete, err := auth.Can(r, policies.DeletePost(&post))        // err only for failures, never denials
-err = auth.AuthorizeFor(&otherUser, policies.UpdatePost(&post))   // Gate::forUser
-ok, err := auth.Allows(&team, policies.CreateProject())           // non-user subject
-err = policies.UpdatePost(post)(author)                           // direct call (jobs/commands)
+err = auth.AuthorizeFor(r, &otherUser, policies.UpdatePost(&post))   // Gate::forUser
+ok, err := auth.Allows(r, &team, policies.CreateProject())           // non-user subject
+err = policies.UpdatePost(post)(ctx, author)                           // direct call (jobs/commands)
 ```
 - FormRequest `authorize()` → form type method `func (UpdatePost) Authorize(r *web.Request) error { ...; return auth.Authorize(r, ...) }`; `r.Validate` calls it before validating.
 - `@can` in Blade → views `{{if can (updatePost .Post)}}` / `cannot`; register policy funcs in `ViewFuncs` (bootstrap/app.go).
@@ -2359,7 +2574,7 @@ err = policies.UpdatePost(post)(author)                           // direct call
 - `can:` route middleware (`->can('update','post')`): NOT FOUND in docs; authorize in the handler or form.
 
 **Files:** `policies/<model>.go`, `policies/admin.go`, form types, `bootstrap/app.go` (`ViewFuncs`, `share`).
-**Gotchas:** compile-time checked (wrong record type won't build); `auth.Authorize`/`auth.Can` panic if ctx has no guard; `auth.Can` returns `(bool, error)`; tests: `AssertForbidden().AssertJSONPath("message", "...")`, or unit-call `policies.UpdatePost(&post)(&user)`.
+**Gotchas:** compile-time checked (wrong record type won't build); `auth.Authorize`/`auth.Can` panic if ctx has no guard; `auth.Can` returns `(bool, error)`; tests: `AssertForbidden().AssertJSONPath("message", "...")`, or unit-call `policies.UpdatePost(&post)(client.Context(), &user)`.
 
 ## Password reset  (docs: passwords.md)
 ```php
@@ -2404,7 +2619,7 @@ route.Middleware(auth.Authenticate{}, auth.RequireVerifiedEmail{}).Group(...) //
 - Signed link: `urls.TemporarySignedRoute`, 60 min, `{hash}` = hex sha1(email) (same as PHP). Signature is HMAC-SHA256 of the URL with the app key in `?signature=`, `?expires=` (`urls/signed.go`).
 - Errors: expired/tampered → 403 wrapping `urls.ErrExpired` / `urls.ErrInvalidSignature` ("This link has expired." / "Invalid signature."); wrong user/address → `auth.ErrInvalidVerificationLink` (403 "This verification link is invalid."). Guest → login, then back via intended URL.
 - `RequireVerifiedEmail`: HTML → redirect `verification.notice` (saves intended); JSON or no notice route → 403 "Your email address is not verified."
-- No `MustVerifyEmail` interface and no `Registered` event listener: call `SendVerificationLink` in the sign-up handler. On email change: `model.Update(r, user, db.Values{"email": ..., "email_verified_at": nil})` then resend.
+- The user implements `auth.MustVerifyEmail`: `func (u User) HasVerifiedEmail() bool { return u.EmailVerifiedAt != nil }` and `func (u User) EmailForVerification() string { return u.Email }`. Nothing is sent by itself: call `SendVerificationLink` in the sign-up handler, or in a listener for `auth.Registered`. On email change: `model.Update(r, user, db.Values{"email": ..., "email_verified_at": nil})` then resend.
 - Customize: `laravel vendor:publish auth verify-email` (`.URL`, `.Minutes`) or `auth.SendVerificationLinkWith(r, user, func(ctx, user *models.User, link string) error {...})`.
 
 **Files:** `handlers/verification/`, `routes/web.go`.
@@ -2494,11 +2709,11 @@ v, ok, err := cache.Pull[string](r, key); m, err := cache.Many[string](r, k1, k2
 err = cache.PutMany(r, map[string]any{...}, ttl); touched, err := cache.Touch(r, key, ttl)
 err = cache.Forget(r, key); err = cache.Flush(r)
 v, err := cache.Flexible(r, key, 5*time.Minute, 10*time.Minute, fn) // Cache::flexible
-memo := cache.Memo(r)                                            // Cache::memo()
-reports := cache.Named(r, "database")                            // Cache::store('database'); methods: reports.Remember[int](...)
-acquired, err := cache.Lock(r, "reports", 10*time.Second).Run(r, func(ctx context.Context) error { ... })
-err = cache.Lock(r, "reports", 10*time.Second).BlockRun(r, 5*time.Second, fn) // *cache.LockTimeoutError → 423
-_, err = cache.RestoreLock(ctx, "processing", owner).Release(ctx)          // Cache::restoreLock
+memo := cache.Memo()                                             // Cache::memo(); methods take ctx: memo.Get[string](r, key)
+reports := cache.Use("database")                                 // Cache::store('database'); methods: reports.Remember[int](r, ...)
+acquired, err := cache.Lock("reports", 10*time.Second).Run(r, func(ctx context.Context) error { ... })
+err = cache.Lock("reports", 10*time.Second).BlockRun(r, 5*time.Second, fn) // *cache.LockTimeoutError → 423
+_, err = cache.RestoreLock("processing", owner).Release(ctx)               // Cache::restoreLock; cache.ForceReleaseLock(ctx, "processing")
 ```
 - Stores (`CACHE_STORE`): `memory` (default when unset), `database` (skeleton default), `redis`, `failover` (`CACHE_FAILOVER_STORES`, default `database,memory`), `discard`. Custom: implement `cache.Store`, register `app.CacheStore("memcached", ...)`.
 - Database store: migration `cache.CreateTables(ctx)` creates `cache` + `cache_locks`; env `DB_CACHE_TABLE`, `DB_CACHE_LOCK_TABLE`, `DB_CACHE_CONNECTION`, `DB_CACHE_LOCK_CONNECTION`. Auto-prunes ~hourly; `laravel cache:prune [store]`. Writes join an open DB transaction on the same connection.
@@ -2512,7 +2727,7 @@ _, err = cache.RestoreLock(ctx, "processing", owner).Release(ctx)          // Ca
 - **Tags: NOT FOUND.** Replace with key prefixes + explicit `Forget`, or a version key in the cache key.
 - `Remember` caches whatever `fn` returns, including a nil pointer/zero value (stored as JSON `null`, read back as a hit). PHP's `remember` effectively re-runs on `null`. To skip caching misses, `Get` then `Put` only on success. `fn` error → returned, nothing cached.
 - `Get` on a value of the wrong type → error; `Remember`/`Flexible` treat it as a miss and recompute.
-- Generic type in brackets is required on `Get`/`Pull`/`Many` (`cache.Get[string]`); methods on `*cache.Cache` are generic too (`reports.Remember[int](...)`).
+- Generic type in brackets is required on `Get`/`Pull`/`Many` (`cache.Get[string]`); methods on `*cache.Cache` are generic too (`reports.Remember[int](r, ...)`).
 - `Flush` ignores `CACHE_PREFIX` (empties the whole table / Redis DB).
 - Lock ttl must be > 0 (panics). No stampede protection in `Remember`.
 - Tests: memory store, empty per test; `client.Travel(2*time.Hour)` to expire.
@@ -2522,15 +2737,15 @@ _, err = cache.RestoreLock(ctx, "processing", owner).Release(ctx)          // Ca
 Redis::incr('k'); Redis::connection('reports')->hset(...); Redis::pipeline(fn ($p) => ...); Redis::publish('ch', $msg);
 ```
 ```go
-views, err := redis.Default(r).Incr(r, key).Result()
-name, err := redis.Default(r).Get(r, "user:42:name").Result() // errors.Is(err, redis.Nil) on missing
+views, err := redis.From(r).Incr(r, key).Result()
+name, err := redis.From(r).Get(r, "user:42:name").Result() // errors.Is(err, redis.Nil) on missing
 reports := redis.Connection(r, "reports")                    // panics on unknown name
-_, err = redis.Default(ctx).Pipelined(ctx, func(pipe redis.Pipeliner) error { ...; return nil })
-_, err = redis.Default(r).TxPipelined(r, func(tx redis.Pipeliner) error { ... })   // MULTI/EXEC
-n, err := redis.NewScript(lua).Run(r, redis.Default(r), keys, args...).Int64()
-sub := redis.Default(ctx).Subscribe(ctx, "orders"); defer sub.Close(); for msg := range sub.Channel() {...}
-info, err := redis.Default(r).Do(r, "CLIENT", "INFO").Text()
-redis.From(ctx).Add("team:"+slug, config.RedisConnection{URL: url}); redis.From(ctx).Remove("team:"+slug)
+_, err = redis.From(ctx).Pipelined(ctx, func(pipe redis.Pipeliner) error { ...; return nil })
+_, err = redis.From(r).TxPipelined(r, func(tx redis.Pipeliner) error { ... })   // MULTI/EXEC
+n, err := redis.NewScript(lua).Run(r, redis.From(r), keys, args...).Int64()
+sub := redis.From(ctx).Subscribe(ctx, "orders"); defer sub.Close(); for msg := range sub.Channel() {...}
+info, err := redis.From(r).Do(r, "CLIENT", "INFO").Text()
+redis.Manager(ctx).Add("team:"+slug, config.RedisConnection{URL: url}); redis.Manager(ctx).Remove("team:"+slug)
 ```
 - Client is go-redis (methods mirror Redis commands, each takes ctx, `.Result()`/`.Err()`/`.Bytes()`/`.Int()`/`.Val()`). Types re-exported: `redis.Nil`, `redis.Pipeliner`, `*redis.IntCmd`.
 - Config: `cfg.Redis.Connections["name"] = config.RedisConnection{URL, DB}` or `{Cluster: []string{...}}` in `configure`. Env `REDIS_URL` (`redis://`, `rediss://`, `unix://`), `REDIS_DB` (0), `REDIS_CACHE_DB` (1). Timeouts via URL query (`?read_timeout=10s`, `pool_size=20`).
@@ -2584,9 +2799,9 @@ path, err := form.Avatar.Store(r, storage.Use("public"), "avatars") // *web.Uplo
 return web.DiskDownload(storage.From(r), path, "Invoice.pdf")      // Storage::download; web.DiskFile for inline
 for p, err := range storage.Files(r, "reports") { ... }            // AllFiles, Directories, AllDirectories
 ```
-- Disks: `local` (`storage/app/private`, default), `public` (`storage/app/public`, served at `/storage` automatically: **no `storage:link`**), `s3` (added when `AWS_BUCKET` set; `AWS_ENDPOINT`, `AWS_USE_PATH_STYLE_ENDPOINT`, `AWS_URL`, `AWS_PROFILE`, IAM role chain; no SDK). `FILESYSTEM_DISK` picks default.
-- Custom disks in `configure`: `config.LocalDisk{Root, Mount, Public}`, `config.S3Disk{Bucket, Region, Endpoint, PathStyle, URL, Credentials: config.AWSCredentials{...}}`, `config.CloudDisk{...}`, `config.ReadThroughDisk{Primary, Fallback, Promotion}`. On-demand: `storage.From(ctx).Build(config.LocalDisk{...})`.
-- Other: `Exists`, `Missing`, `Delete` (missing = ok), `Copy`, `Move`, `CopyToDisk`, `MoveToDisk`, `Size`, `LastModified`, `MimeType`, `storage.From(r).Metadata(r, p)`, `GetWithLimit`, `MakeDirectory`, `DirectoryExists`, `DeleteDirectory`.
+- Disks: `local` (`storage/app/private`, default, mounted at `/storage/private/local` for temporary URLs), `public` (`storage/app/public`, served at `/storage` automatically: **no `storage:link`**), `s3` (added when `AWS_BUCKET` set; `AWS_ENDPOINT`, `AWS_USE_PATH_STYLE_ENDPOINT`, `AWS_URL`, `AWS_PROFILE`, IAM role chain; no SDK). `FILESYSTEM_DISK` picks default.
+- Custom disks in `configure`: `config.LocalDisk{Root, Mount, Public}`, `config.S3Disk{Bucket, Region, Endpoint, PathStyle, URL, Credentials: config.AWSCredentials{...}}`, `config.CloudDisk{...}`, `config.ReadThroughDisk{Primary, Fallback, Promotion}`. On-demand: `storage.Build(ctx, config.LocalDisk{...})`.
+- Other: `Exists`, `Missing`, `Delete` (missing = ok), `Copy`, `Move`, `CopyToDisk`, `MoveToDisk`, `Size`, `LastModified`, `MimeType`, `storage.Stat(r, p)` (size, time and type in one call), `DeleteMany`, `Path`, `GetWithLimit`, `MakeDirectory`, `DirectoryExists`, `DeleteDirectory`.
 - Visibility (`setVisibility`, `'public'` option), `Storage::append/prepend`, FTP/SFTP: NOT FOUND.
 
 **Files:** `bootstrap/app.go` (`configure`), handlers.
@@ -2644,18 +2859,18 @@ func configure(cfg *config.Config, env *config.Env) {
 php artisan queue:table / queue:failed-table / queue:batches-table
 ```
 ```go
-// database/migrations/0001_01_01_000002_create_jobs_table.go (already in skeleton)
+// database/migrations/0001_01_01_000003_create_jobs_table.go (already in skeleton)
 func createJobsTable(ctx context.Context) error { return queue.CreateTables(ctx) } // "go.laravel.com/queue"
 // creates jobs, failed_jobs, job_batches, job_batch_jobs
 ```
-- **Files:** `bootstrap/app.go` (`configure`), `database/migrations/0001_01_01_000002_create_jobs_table.go` + entry in `database/migrations/migrations.go` (`migrations.All`).
-- **Env:** `QUEUE_CONNECTION`; `DB_QUEUE_CONNECTION`, `DB_QUEUE_TABLE`, `DB_QUEUE`; `REDIS_QUEUE_CONNECTION`, `REDIS_QUEUE`; `DB_QUEUE_FAILED_CONNECTION`, `DB_QUEUE_FAILED_TABLE`; SQS: `AWS_DEFAULT_REGION`, `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`/`AWS_SESSION_TOKEN`, `SQS_PREFIX`, `SQS_SUFFIX`, `SQS_QUEUE`, `AWS_ENDPOINT_URL_SQS`, `SQS_OVERFLOW_ENABLED`, `SQS_OVERFLOW_STORE`; Cloud: `CLOUD_QUEUE_OVERFLOW_ENABLED`, `CLOUD_QUEUE_OVERFLOW_STORE`.
+- **Files:** `bootstrap/app.go` (`configure`), `database/migrations/0001_01_01_000003_create_jobs_table.go` + entry in `database/migrations/migrations.go` (`migrations.All`).
+- **Env:** `QUEUE_CONNECTION`; `DB_QUEUE_CONNECTION`, `DB_QUEUE_TABLE`, `DB_QUEUE`; `REDIS_QUEUE_CONNECTION`, `REDIS_QUEUE`; `DB_QUEUE_FAILED_CONNECTION`, `DB_QUEUE_FAILED_TABLE`; SQS: `SQS_REGION` (else `AWS_DEFAULT_REGION`), `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`/`AWS_SESSION_TOKEN`, `SQS_PREFIX`, `SQS_SUFFIX`, `SQS_QUEUE`, `AWS_ENDPOINT_URL_SQS`, `SQS_OVERFLOW_ENABLED`, `SQS_OVERFLOW_STORE`; Cloud: `CLOUD_QUEUE_OVERFLOW_ENABLED`, `CLOUD_QUEUE_OVERFLOW_STORE`.
 - **Gotchas:**
   - Driver list is exactly `database`, `redis`, `sqs`, `cloud`, `sync`, `discard` (source: `queues.go`). No `beanstalkd`, no `null` (use `discard`).
   - Redis queue keys are **not prefixed**: separate apps need separate Redis DBs/servers. Keep queues off the cache DB (the default Redis connection is DB 0, cache is DB 1, but a `REDIS_URL` naming a DB makes both share it).
   - Failed jobs and batches always go to the database even with redis/sqs, so keep the jobs-table migration (except `cloud`, which keeps failed jobs in the Cloud dashboard).
   - SQS: queues are not auto-created. Delays over 15 min work. A `.fifo` suffix = FIFO queue (`OnGroup`, `DeduplicationID`); FIFO can't take per-message delays. Over 1 MiB fails unless overflow is on.
-  - Debounce, `MaxErrors`, `queue:restart`, `queue:pause` all use the **default cache store**: it must be shared (`database`/`redis`), not `memory`.
+  - Unique jobs, debounce, `MaxErrors`, `queue:restart`, `queue:pause` all use the **default cache store**: it must be shared (`database`/`redis`), not `memory`.
   - Custom driver: implement `queue.Driver` (`Push`, `Reserve`, `Clear`) + `queue.Reserved` (`Queue`, `Payload`, `Attempts`, `Renew`, `Delete`, `Release`); optional `queue.BulkPusher`, `queue.Sizer`, `queue.Failer`. Register with `app.QueueConnection("name", queue.Connection{Driver: ..., Queue: ...})` in `Options.Register`. Contract test: `queuetest.TestDriver(t, driver)`.
 
 ## Queues: defining & dispatching jobs  (docs: queues.md)
@@ -2697,15 +2912,17 @@ ids, err := queue.OnQueue("notifications").Bulk(r, notify)                 // Qu
 class UpdateSearchIndex implements ShouldQueue, ShouldBeUnique { public $uniqueFor = 30; public function uniqueId() {...} }
 ```
 ```go
-// closest equivalent is debouncing (latest dispatch wins), NOT ShouldBeUnique (first wins)
 func (UpdateSearchIndex) JobOptions() queue.Options {
-	return queue.Options{DebounceFor: 30 * time.Second, MaxWait: 2 * time.Minute}
+	return queue.Options{UniqueFor: 30 * time.Second} // or Unique: true, held until the job finishes
 }
-func (j UpdateSearchIndex) DebounceID() string { return strconv.FormatInt(j.PostID, 10) }
+func (j UpdateSearchIndex) UniqueID() string { return strconv.FormatInt(j.PostID, 10) } // without it: one per job type
+// debouncing is the opposite: the LATEST dispatch wins
+// queue.Options{DebounceFor: 30 * time.Second, MaxWait: 2 * time.Minute} and DebounceID() string
 ```
 - **Files:** `jobs/<snake>.go`, `jobs/jobs.go` (`jobs.All`), wired by skeleton `bootstrap/app.go` as `Jobs: jobs.All`. A job may live in another package: `laravel make:job store.FulfillOrder` writes `store/fulfill_order.go` and still lists it in `jobs.All` (avoids import cycles).
 - **Gotchas:**
   - **Registration is mandatory.** Dispatching a type not in `jobs.All` returns `queue: %T isn't a job the application knows: add %T{} to laravel.Options.Jobs` (source: `queue/queue.go`). Chain/batch callbacks must be listed too.
+  - A dispatch that a unique job blocks returns an empty `queue.JobID` and a nil error. Batches and `DispatchSync` ignore uniqueness, and `ShouldBeUniqueUntilProcessing` is NOT FOUND.
   - Every dispatch returns an `error`; `Dispatch`/`Bulk` also return IDs. A handler passes `r`; jobs, listeners, commands pass `ctx`.
   - Payload = JSON of exported fields (`encoding/json/v2`, source `queue/payload.go`): `json:"name"` renames, `json:"-"` omits. No PHP `SerializesModels`; use `queue:"model"` (also `*models.User`, `[]models.User`, `queue:"model,connection=reporting"`). Relationships are not stored: call `model.Load(ctx, &j.User, "posts")`.
   - Model field with deleted row: job is **deleted silently** (logged INFO, outcome `queue.MissingModels`) unless `queue.Options{FailWhenMissingModels: true}` (then `*queue.MissingModelsError`, and `Failed` does NOT run). Dispatching an unsaved model (no ID) errors.
@@ -2776,7 +2993,7 @@ Bus::batch([...])->name('Import')->then(fn($b)=>...)->catch(...)->finally(...)->
 ```go
 _, err := queue.NewChain(jobs.ProcessPodcast{ID: id}, jobs.OptimizePodcast{ID: id}).
 	Then(jobs.ReleasePodcast{ID: id}).            // append (returns copy)
-	Catch(jobs.PodcastFailed{PodcastID: id}).    // callback struct with Catch(ctx, err) error, listed in jobs.All
+	Catch(jobs.PodcastFailed{PodcastID: id}).    // callback struct with Catch(ctx, err) error, listed in jobs.All; without that method Dispatch fails
 	OnConnection("redis").OnQueue("podcasts").   // optional, applies to all
 	Dispatch(r)
 
@@ -2937,13 +3154,13 @@ func (j SendReceipt) ShouldQueue() bool { return true }            // optional; 
 ```
 - **Files:** `events/*.go`, `listeners/*.go`, `listeners/listeners.go` (`listeners.All`, wired as `Listeners: listeners.All`).
 - **Gotchas:**
-  - No auto-discovery and no `EventServiceProvider`; an unregistered listener silently never runs. No `make:event`/`make:listener` generator (only `make:job`, `make:command`, `make:migration` in source).
+  - No auto-discovery and no `EventServiceProvider`; an unregistered listener silently never runs. `laravel event:list` shows what is registered. No `make:event`/`make:listener` generator (only `make:job`, `make:command`, `make:migration` in source).
   - Listener error stops later listeners and `Dispatch` returns it (PHP: exception propagates the same way; PHP `return false` to stop propagation has no equivalent). Use `laravel.Report(ctx, err)` to swallow.
   - **Transaction-aware by default**: inside `db.Transaction` with the tx `ctx`, `Dispatch` returns `nil` and runs listeners after commit (discarded on rollback); post-commit errors are reported, not returned. Opt out per listener with `laravel.ListenAtDispatch`, or per event with `func (E) AtDispatch() bool { return true }`.
   - Wildcards: no string patterns (`'orders.*'`). A listener whose event param is an **interface** gets every event implementing it; `any` gets every event.
   - Subscribers (`subscribe()`): NOT FOUND; list each listener. Packages use `app.Listeners(...)`; package listeners run before app listeners.
   - Queued listener = job type (auto-registered, don't add to `jobs.All`) + builder func. Job name defaults to `app/listeners.SendReceipt`; add `JobName` before renaming.
-  - Model events: `model.Created[T]`, `model.Updated[T]` (`Changes`, `Changed(col)`), `model.Deleted[T]` only (source: `model/events.go`), dispatched after the write. No `creating`/`saving`/`updating`/`deleting`/`retrieved`/`restored` (NOT FOUND). Silence with `event.Muted(ctx)` (PHP `Model::withoutEvents`).
+  - Model events: `model.Created[T]`, `model.Updated[T]` (`Changes`, `Changed(col)`), `model.Deleted[T]` only (source: `model/events.go`), dispatched after the write. `creating`/`updating`/`deleting` are hook methods on the model; `saving`/`retrieved`/`restored`: NOT FOUND. Silence with `event.Muted(ctx)` (PHP `Model::withoutEvents`).
   - Fire-and-forget: `laravel.Background(ctx, func(ctx) error { return event.Dispatch(ctx, e) })` / `r.Background(...)` (in memory, not retried).
 - **Testing:** `dispatched := eventtest.New(client [, eventtest.Only(events.A{}), eventtest.Except(...)])`; `AssertDispatched[T]()`, `AssertDispatched(func(e T) bool)`, `AssertDispatchedTimes[T](n)`, `AssertNotDispatched`, `AssertNothingDispatched()`, `Dispatched[T]()`. Fake records model events too: create fixtures before installing it. Don't combine with `queuetest` when testing queued listeners (the event fake stops the push). Call a listener directly: `listeners.ReserveStock(client.Context(), events.OrderPlaced{...})`.
 
@@ -2975,19 +3192,23 @@ Broadcast::channel('orders.{order}', fn (User $user, Order $order) => $user->id 
 ```go
 // routes/channels.go (wired as Routes.Channels in bootstrap/app.go)
 func Channels(channel *routing.Channels) {
-	channel.Private("orders.{order}", order)  // func(r *web.Request) (bool, error)
-	channel.Presence("teams.{team}", team)    // func(r *web.Request) (*broadcast.Member, error)
+	channel.Private("orders.{order}", order)
+	channel.Presence("teams.{team}", team)
 }
 
-func team(r *web.Request) (*broadcast.Member, error) {
-	user := r.User[models.User]()
-	if user == nil || strconv.FormatInt(user.TeamID, 10) != r.PathValue("team") {
+func order(r *web.Request, user *models.User) (bool, error) {
+	order, err := model.FromRoute[models.Order](r)
+	return err == nil && order.UserID == user.ID, err
+}
+
+func team(r *web.Request, user *models.User) (*broadcast.Member, error) {
+	if strconv.FormatInt(user.TeamID, 10) != r.PathValue("team") {
 		return nil, nil // deny
 	}
 	return &broadcast.Member{ID: strconv.FormatInt(user.ID, 10), Info: map[string]any{"id": user.ID, "name": user.Name}}, nil
 }
 ```
-- **Files:** `events/*.go`, `routes/channels.go` (skeleton ships a sample `example-channel` that returns `true`: replace it), `resources/js/app.tsx` (`configureEcho({broadcaster: 'reverb', namespace: false})`).
+- **Files:** `events/*.go`, `routes/channels.go` (skeleton ships a sample `example-channel` for any signed-in user: replace it), `resources/js/app.tsx` (`configureEcho({broadcaster: 'reverb', namespace: false})`).
 - **Env:** `BROADCAST_CONNECTION=reverb|log|discard` (default `discard`), `REVERB_APP_ID`, `REVERB_APP_KEY`, `REVERB_APP_SECRET`, `REVERB_HOST`, `REVERB_PORT`, `REVERB_SCHEME`, `BROADCAST_QUEUE_CONNECTION`, `BROADCAST_QUEUE`; `VITE_REVERB_*` for Echo.
 - **Gotchas:**
   - Drivers: `reverb`, `log`, `discard` only. Hosted Pusher works by adding a connection with `Driver: "reverb"` and `URL: "https://api-mt1.pusher.com"` in `cfg.Broadcasting.Connections` (source comment: `config/broadcasting.go`). No Ably/Redis broadcaster.
@@ -2995,7 +3216,7 @@ func team(r *web.Request) (*broadcast.Member, error) {
   - Broadcasts go **through the queue by default** (PHP `ShouldBroadcast`); `BroadcastNow() bool` = `ShouldBroadcastNow`. Needs a running worker locally. Transaction-aware.
   - Event name defaults to the **bare Go type name** (`OrderShipped`), not `App\Events\OrderShipped`: Echo must use `namespace: false`, or PHP-era frontend listeners (`.listen('OrderShipped')` with default namespace) break. Dotted custom names need a leading dot in Echo (`'.order.updated'`).
   - Broadcast runs before listeners; a broadcast failure doesn't stop listeners but is joined into `Dispatch`'s error.
-  - Callback gets `*web.Request`, not `(User $user, Order $order)`: read `r.User[models.User]()` and bind with `model.FromRoute[models.Order](r, "order")`. Callback errors mapping to 401/403/404 become 403 (no login redirect). `{param}` matches one dot-separated segment. A callback returning `true` without checking the user lets guests in.
+  - Callback gets `(*web.Request, *models.User)`: bind the model with `model.FromRoute[models.Order](r)`. Guests are refused before it runs. For a channel without a user model use `channel.PrivateRequest`/`PresenceRequest`, which get the request alone and must check guests themselves. Callback errors mapping to 401/403/404 become 403 (no login redirect). `{param}` matches one dot-separated segment.
   - `private-encrypted-*` channels are refused (source: `routing/channels.go`).
 - **Testing:** `broadcasts := broadcasttest.New(client)`; `AssertBroadcasted[T]()`, `AssertBroadcasted(func(e T, b broadcasttest.Broadcast) bool { return b.Channels[0] == broadcast.Private("orders.42") && b.Payload()["tracking_number"] == "TRACK-123" })`, `AssertBroadcastedTimes`, `AssertNotBroadcasted`, `AssertNothingBroadcasted`, `b.JSON[T]()`, `broadcasts.Named("export.progress")`. Numbers in `Payload()` are `float64`. Install it alongside `queuetest` if you fake the queue; don't use the event fake.
 
@@ -3025,8 +3246,8 @@ $user->notify(new InvoicePaid($invoice)); Notification::send($users, new Invoice
 // notifications/invoice_paid.go
 type InvoicePaid struct{ Invoice models.Invoice }
 
-// the arg type decides who can receive it; no ctx: preload data/URLs into fields
-func (n InvoicePaid) Messages(user *models.User) (notification.Messages, error) {
+// the arg type decides who can receive it; ctx reads config, services and the locale
+func (n InvoicePaid) Messages(ctx context.Context, user *models.User) (notification.Messages, error) {
 	return notification.Messages{
 		Mail: mails.InvoicePaidEmail{Name: user.Name, InvoiceID: n.Invoice.ID}, // any mailable or mail.Message
 		Channels: []any{
@@ -3065,7 +3286,7 @@ Mail::to($user)->cc(...)->queue(new OrderShipped($order));
 // mails/order_shipped.go
 type OrderShipped struct{ Order models.Order }
 
-func (m OrderShipped) Build() mail.Message { // no ctx
+func (m OrderShipped) Build(ctx context.Context) mail.Message {
 	return mail.Message{
 		Subject: fmt.Sprintf("Order #%d has shipped", m.Order.ID),
 		View:    "mails.order-shipped", // resources/views/mails/order-shipped.html (html/template)
@@ -3092,10 +3313,10 @@ email, err := mail.Render(r, m)                                  // preview: web
 - **Files:** `mails/*.go`, `resources/views/mails/*.html` (+ optional `.txt` for `TextView`), overrides in `resources/views/vendor/mail/` (`laravel vendor:publish mail [button]`), custom mailers in `Options.Register` via `app.Mailer(name, transport)`.
 - **Env:** `MAIL_MAILER` (default `log`), `MAIL_FROM_ADDRESS`, `MAIL_FROM_NAME`, `MAIL_QUEUE_CONNECTION`, `MAIL_QUEUE`, `MAIL_LOGO_URL`, `RESEND_API_KEY`, `AWS_DEFAULT_REGION`, `SES_CONFIGURATION_SET`. Failover order: `cfg.Mail.Failover = []string{"ses", "resend"}`.
 - **Gotchas:**
-  - Mailers: `resend`, `ses`, `log`, `failover` only. **No SMTP, Mailgun, Postmark, sendmail, `array`** (source grep finds no smtp). Local Mailpit/Mailtrap SMTP setups need a custom transport: any type with `Send(ctx context.Context, email *mail.Email) error` (`email.MIME(ctx)` gives raw MIME for SMTP-style providers).
+  - Mailers: `resend`, `ses`, `log`, `failover` only. **No SMTP, Mailgun, Postmark, sendmail, `array`** (source grep finds no smtp; mail.md builds a Postmark transport as its example). Local Mailpit/Mailtrap SMTP setups need a custom transport: any type with `Send(ctx context.Context, email *mail.Email) error` (`email.MIME(ctx)` gives raw MIME for SMTP-style providers).
   - Blade/Markdown mail templates must be rewritten as `html/template`; components: `mail::layout`, `mail::button`, `mail::panel`, `mail::table`, `mail::subcopy`, `mail::header`, `mail::footer`; helpers `dict`, `render`, `isText`, `mso`, `route`, `url`, `config`. Text body auto-generated from the HTML. Request helpers (`old`, `csrfField`, `session`) fail in mail views.
   - Recipients need a `MailAddress() mail.Address` method (or `mail.Addr(email, name...)`).
-  - `Queue` renders and encrypts the email with the app key **at queue time** (content frozen; PHP re-renders on the worker). 3 tries (10s, 1m); 4xx (except 408/409/429) fails immediately. For send-time data, dispatch your own job that calls `Send`.
+  - `Queue` renders and encrypts the email with the app key **at queue time** (content frozen; PHP re-renders on the worker). 3 tries (10s, 1m; `MAIL_TRIES`, `MAIL_BACKOFF`); 4xx (except 408/409/429) fails immediately. For send-time data, dispatch your own job that calls `Send`.
   - `Send` doesn't wait for commit; wrap in `db.AfterCommit` or use `Queue`. `AttachFS` can't be queued; file/disk/URL attachments are read at send time.
   - Transport options: `resend.Template{ID, Variables}`, `resend.Topic{ID}` (`go.laravel.com/mail/resend`); custom ones implement `TransportOption() string`, read via `email.Option[T]()`.
 - **Testing:** `emails := mailtest.New(client)`; `AssertSent[T]`/`AssertQueued[T]` with `func(m T, email *mail.Email) bool` / `func(m T, email mail.QueuedEmail) bool` (`HasTo`, `HasCC`, `HasBCC`, `Subject`, `HTML`, `Text`, `Attachments`; queued adds `Connection`, `Queue`, `Delay`), `AssertSentTimes`, `AssertQueuedTimes`, `AssertNotSent`, `AssertNothingSent`, `Sent[T]()`, `Queued[T]()`, `Emails()`, `QueuedEmails()`.
@@ -3174,9 +3395,9 @@ func PruneRecentUsers(ctx context.Context) error {
 laravel schedule:work | schedule:list [-v] [--json] | schedule:clear-cache | schedule:interrupt
 ```
 - **Files:** `commands/schedule.go` (skeleton has `s.Command("inspire").Hourly()`).
-- **Frequencies (source `schedule/frequencies.go`):** `Cron`, `EverySecond`, `EveryTwoSeconds`, `EveryFiveSeconds`, `EveryTenSeconds`, `EveryFifteenSeconds`, `EveryTwentySeconds`, `EveryThirtySeconds`, `EveryMinute`, `EveryTwoMinutes`..`EveryThirtyMinutes`, `Hourly`, `HourlyAt`, `EveryTwoHours`..`EverySixHours`, `Daily`, `DailyAt`, `At`, `TwiceDaily`, `TwiceDailyAt`, `Weekly`, `WeeklyOn`, `Days`, `Weekdays`, `Weekends`, `Mondays`..`Sundays`, `Monthly`, `MonthlyOn`, `DaysOfMonth`, `TwiceMonthly`, `LastDayOfMonth`, `Quarterly`, `QuarterlyOn`, `Yearly`, `YearlyOn`. Constraints/hooks: `Between`, `UnlessBetween`, `Environments`, `When`, `Skip` (funcs `func(ctx) (bool, error)`), `Name`, `OnQueue`, `OnConnection`, `Blocking`, `OnOneRunner`, `WithoutOverlapping`, `WithoutOverlappingFor`, `Before`, `After`, `OnSuccess`, `OnFailure` (`schedule.Result`: `Err`, `ExitCode`, `Duration`, `Output`, `Succeeded()`), `SendOutputTo`, `AppendOutputTo`; `s.UseCache(cache.Named(ctx, "database"))`.
+- **Frequencies (source `schedule/frequencies.go`):** `Cron`, `EverySecond`, `EveryTwoSeconds`, `EveryFiveSeconds`, `EveryTenSeconds`, `EveryFifteenSeconds`, `EveryTwentySeconds`, `EveryThirtySeconds`, `EveryMinute`, `EveryTwoMinutes`..`EveryThirtyMinutes`, `Hourly`, `HourlyAt`, `EveryTwoHours`..`EverySixHours`, `Daily`, `DailyAt`, `At`, `TwiceDaily`, `TwiceDailyAt`, `Weekly`, `WeeklyOn`, `Days`, `Weekdays`, `Weekends`, `Mondays`..`Sundays`, `Monthly`, `MonthlyOn`, `DaysOfMonth`, `TwiceMonthly`, `LastDayOfMonth`, `Quarterly`, `QuarterlyOn`, `Yearly`, `YearlyOn`. Constraints/hooks: `Between`, `UnlessBetween`, `Environments`, `When`, `Skip` (funcs `func(ctx) (bool, error)`), `Name`, `OnQueue`, `OnConnection`, `Blocking`, `OnOneRunner`, `WithoutOverlapping`, `WithoutOverlappingFor`, `Before`, `After`, `OnSuccess`, `OnFailure` (`schedule.Result`: `Err`, `ExitCode`, `Duration`, `Output`, `Succeeded()`), `SendOutputTo`, `AppendOutputTo`; `s.UseCache(cache.Use("database"))`.
 - **Gotchas:**
-  - **Everything is UTC**; no `->timezone()` (NOT FOUND). Convert PHP times from `app.timezone`/`schedule_timezone`.
+  - **Everything is UTC**; no `->timezone()` (NOT FOUND). For a task that must follow daylight saving, run it hourly with a `When` that checks the local hour. Convert PHP times from `app.timezone`/`schedule_timezone`.
   - `onOneServer()` -> `OnOneRunner()`; `runInBackground()` is unnecessary (due tasks always run concurrently; use `Blocking()` for ordering). `evenInMaintenanceMode`, `emailOutputTo`, `pingBefore/thenPing`, `->description()` NOT FOUND (use `Name`, hooks).
   - Weekday args are `time.Weekday` (`time.Monday`), months `time.June`, not ints.
   - `Call` needs an explicit name; scheduling the same job type twice with different fields needs `.Name(...)` or `OnOneRunner` dedupes them into one.
@@ -3187,6 +3408,18 @@ laravel schedule:work | schedule:list [-v] [--json] | schedule:clear-cache | sch
   - In-process repeating work inside `serve` = ticks (`tasks.md#ticks`), no cron.
   - Testing: no schedule fake; call the named func with `client.Context()`, `client.Command("...")`, or `client.Attempt(job)`.
 
+## AI SDK (laravel/ai)  (docs: ai.md)
+```go
+var Support = ai.Agent("support").Instructions("Draft customer replies.").Model(ai.Balanced).MaxSteps(6) // agents/support.go, "go.laravel.com/ai"
+res, err := agents.Support.Prompt("Explain our refund window.").Run(r)        // res.Text; Output[T]() for structured output
+res, err = ai.Prompt("Summarise: " + ticket.Body).Run(r)                      // without an agent
+```
+**Gotchas:**
+- Covers agents, tools, structured output, streaming, stored conversations, images, audio, transcription, embeddings and classification. Providers: Anthropic, OpenAI, Gemini, xAI, Ollama, ElevenLabs, TypeSafe, Laravel Cloud, plus any OpenAI-compatible server. Read the `ai-sdk` skill in the new app before porting an agent.
+- A PHP agent class becomes a package-level `ai.Agent(...)` value, and its attributes become method calls on it.
+- `ai.CreateTables` makes `agent_conversations` and `agent_conversation_messages`, the names PHP's `laravel/ai` uses, and the names can't be changed (`ai/`). On a database that has them the migration fails, and stored conversations are not known to be compatible.
+- **No MCP server** (`laravel/mcp`): NOT FOUND. `ai.Dynamic` lets an agent *call* tools of another MCP server, nothing more.
+
 # Parity traps
 
 Byte-level answers for ports that must keep wire/DB compatibility. Quick answers first, then per-area notes with source paths (paths relative to the framework checkout).
@@ -3196,16 +3429,16 @@ Byte-level answers for ports that must keep wire/DB compatibility. Quick answers
 | JSON encoder | `encoding/json/v2` (`web/response.go`). `<>&` NOT escaped (PHP doesn't either by default); `/` and non-ASCII raw (PHP emits `\/` and `\uXXXX`) → compare decoded JSON, not strings. nil slice → `[]`, nil map → `{}`, nil pointer → `null`. `map[string]any` keys unsorted → use structs for stable order. Invalid UTF-8 → 500. Untagged fields use the Go field name; `omitempty`/`omitzero` per struct tags. |
 | Timestamps in JSON | RFC 3339 UTC with variable fraction (`2026-11-10T09:00:00Z`); Carbon emits `2026-11-10T09:00:00.000000Z`. No framework type for Carbon format (NOT FOUND). `date.Date` → `"YYYY-MM-DD"`, `numeric.Decimal` → JSON string. |
 | Timestamp storage | All written UTC, truncated to `DB_TIME_PRECISION` (default 6). SQLite text `2026-12-01 23:58:36.807358` (PHP-identical only with `DB_TIME_PRECISION=0`); reads accept PHP format. Postgres `timestamp(6) without time zone` (PHP `timestamp(0)`), MySQL `datetime(6)`. Non-UTC PHP `APP_TIMEZONE` data reads shifted. (`db/values.go`, `db/schema_grammar.go`) |
-| 422 body | `{"message":"<first> (and N more errors)","errors":{"field":["..."]}}`; same as PHP; keys in struct-declaration order (`web/error.go`, `validation/`). Messages copied from Laravel's `lang/en/validation.php` (`validation/messages.go`). |
-| 401 / 403 / 404 / 405 / 419 / 500 JSON | `{"message":"Unauthenticated."}` / `{"message":"This action is unauthorized."}` (same as PHP) / `{"message":"Not Found"}` (PHP: `No query results for model [...]` for missing models) / `{"message":"Method Not Allowed"}` + `Allow` / `{"message":"CSRF token mismatch."}` / `{"message":"Server Error"}`. Debug 5xx adds `error` (+ `trace` for panics), not PHP's `exception/file/line`. |
+| 422 body | `{"message":"<first> (and N more errors)","errors":{"field":["..."]}}`; same content as PHP, but **`message` and `errors` come in random order** (a Go map); fields in struct-declaration order (`web/error.go`, `validation/`). Messages copied from Laravel's `lang/en/validation.php` (`validation/messages.go`). |
+| 401 / 403 / 404 / 405 / 500 JSON | `{"message":"Unauthenticated."}` / `{"message":"This action is unauthorized."}` (same as PHP) / `{"message":"Not Found"}` (PHP: `No query results for model [...]` for missing models) / `{"message":"Method Not Allowed"}` + `Allow` / `{"message":"Server Error"}`. A CSRF failure is a **403** with `{"message":"CSRF token mismatch."}`, 419 in PHP. PHP pretty-prints every one of these except 401 and 422. Debug 5xx adds `error` (+ `trace` for panics), not PHP's `exception/file/line`. |
 | Paginator JSON | Same keys as PHP's LengthAwarePaginator (`current_page, data, first_page_url, from, last_page, last_page_url, links, next_page_url, path, per_page, prev_page_url, to, total`); `links[]` adds `page`. Simple and cursor shapes match PHP's (`pagination/pagination.go`, `cursor.go`). |
 | `migrations` table | Identical to PHP (`id`, `migration`, `batch`; `db/migrate.go`). Keep PHP filenames (minus `.php`) as `db.Migration.Name` and history is honored. |
-| Framework-owned tables | Differ: `cache`/`cache_locks`/`sessions`/`jobs`/`job_batches` use timestamp columns (PHP: int epochs); `failed_jobs` has `job_id`/`error` (PHP `uuid`/`exception`); extra `job_batch_jobs`; no `failed_job_ids`; no `password_reset_tokens` (resets live in cache); no `notifications` table. Skeleton migration names equal PHP's → on an existing PHP DB they count as already run. Write a forward migration that drops and recreates them before using DB-backed cache/session/queue. |
-| LIKE escaping | `WhereLike` / `Where(col,"like",v)` bind the pattern verbatim (same as PHP's `whereLike`); only the search `database` engine escapes `\ % _` (`db/query.go`, `search/query.go`). |
+| Framework-owned tables | Differ: `cache`/`cache_locks`/`sessions`/`jobs`/`job_batches` use timestamp columns (PHP: int epochs); `failed_jobs` has `job_id`/`error` (PHP `uuid`/`exception`); extra `job_batch_jobs`; no `failed_job_ids`; no `password_reset_tokens` (resets live in cache); no `notifications` table. On an existing PHP database give the Go ones other names: see [Existing PHP database](#existing-php-database). |
+| LIKE escaping | `WhereLike` / `Where(col,"like",v)` bind the pattern verbatim (same as PHP's `whereLike`); `WhereContains` and the search `database` engine escapes `\ % _` (`db/query.go`, `search/query.go`). |
 | Test client tokens | `client.WithToken(t)` → `Authorization: Bearer <t>` (`webtest/webtest.go`); other schemes: `WithHeader`. |
 | `route:list` and `/up` | Shows the health route as the first row (`GET\|HEAD /up`, handler "health check"; `builtin.go`). Health answers before any middleware. Also shows `POST /broadcasting/auth` when `Routes.Channels` is set, `/_workflow/resume` when workflows are registered, and the public storage disk mount (`router.go`). A user route on the health path fails at boot (`hiddenByHealth`). |
-| Session/cookie encryption | Cookie encryption is PHP wire-compatible (same iv/value/mac/tag payload, HMAC-SHA1 name prefix `v2`, 40-char IDs); PHP cookies decrypt with the same `APP_KEY`. Session payload is JSON, not PHP `serialize()` → everyone logs out once; CSRF tokens rotate (expect 419 on open forms). |
-| Encryption / hashing | `crypt` decrypts PHP payloads (tested against PHP fixtures, all four ciphers); PHP `Crypt::encrypt`/`encrypted` cast values decrypt to PHP-serialized text. bcrypt `$2y$` read and written (cost 12); Argon2 not readable. |
+| Session/cookie encryption | Cookie encryption is PHP wire-compatible (same iv/value/mac/tag payload, HMAC-SHA1 name prefix `v2`, 40-char IDs); PHP cookies decrypt with the same `APP_KEY`. Session payload is JSON, not PHP `serialize()` → everyone logs out once; CSRF tokens rotate (expect 403 on open forms). |
+| Encryption / hashing | `crypt` decrypts PHP payloads (tested against PHP fixtures, all four ciphers); `encrypted` casts carry over both ways (tested with a real column); `Crypt::encrypt()` values decrypt to PHP-serialized text. bcrypt `$2y$` read and written (cost 12); Argon2 not readable. |
 | Queue payloads | Not interchangeable (`queue/payload.go`, `version:1`). Drain PHP queues before cutover. |
 | Morph types | Stored as snake-cased Go type name (`post`), not `App\Models\Post`; add `MorphName()` on targets to read existing rows. |
 | Feature flag scopes | Go `User\|1` vs Pennant `App\Models\User\|1`; return `feature.KeyOf(\`App\Models\User\`, u.ID)` to keep PHP rows. |
@@ -3222,7 +3455,7 @@ Byte-level answers for ports that must keep wire/DB compatibility. Quick answers
   - integer: `The :attribute field must be an integer.`; confirmed: `The :attribute field confirmation does not match.`; current_password: `The password is incorrect.`
   - Default label: path lowercased, `_` and camelCase boundaries -> spaces (`last_name`/`lastName` -> "last name"); list paths (`items.2.quantity`) kept verbatim (matches PHP). Unknown rule fallback: `The :attribute field is invalid.`
 - **422 JSON body** (web/error.go `errorJSON`, `InputError.Error`): `{"message": "<first msg>", "errors": {"field": ["..."], "author.name": ["..."]}}`; message suffix ` (and 1 more error)` / ` (and N more errors)` counting ALL messages; zero errors -> `The given data was invalid.`. `errors` keys in struct-declaration order (validation.Errors `MarshalJSONTo`). Matches PHP shape. Bag name never appears in JSON.
-- **Error JSON** (non-validation): `{"message": "..."}` only. Debug + 5xx adds `"error": "<Go type>"` and, for panics, `"trace": [lines]` (PHP has `exception`, `file`, `line`, `trace`). Messages: 404 `Not Found` (incl. missing model row outside debug; PHP says `No query results for model [...]`), 401 `Unauthenticated.` (auth.ErrUnauthenticated, same as PHP), 403 policy/`auth.Allow` `This action is unauthorized.`, 405 `Method Not Allowed` + `Allow` header (PHP: `The X method is not supported for route ...`), 419 `CSRF token mismatch.` (403 `Origin mismatch.` is Go-only), 422 summary above, 500 `Server Error`. `web.Abort(s)` -> reason phrase; `Abortf` -> your message. Phrases (internal/reason): 413 `Content Too Large`, 419 `Page Expired`, 422 `Unprocessable Content`, 500 `Server Error`.
+- **Error JSON** (non-validation): `{"message": "..."}` only. Debug + 5xx adds `"error": "<Go type>"` and, for panics, `"trace": [lines]` (PHP has `exception`, `file`, `line`, `trace`). Messages: 404 `Not Found` (incl. missing model row outside debug, as PHP 13 says too; older versions say `No query results for model [...]`), 401 `Unauthenticated.` (auth.ErrUnauthenticated, same as PHP), 403 policy/`auth.Allow` `This action is unauthorized.`, 405 `Method Not Allowed` + `Allow` header (PHP: `The X method is not supported for route ...`), 403 `CSRF token mismatch.` (`Origin mismatch.` with `OriginOnly`), 422 summary above, 500 `Server Error`. `web.Abort(s)` -> reason phrase; `Abortf` -> your message. Phrases (internal/reason): 413 `Content Too Large`, 422 `Unprocessable Content`, 500 `Server Error`.
 - **HTML error pages** (web/error.go `errorTemplate`): `<title>{Status} {Reason}</title>` body `<strong>{Status}</strong><span>{Message}</span>`; Message = reason phrase for all statuses except 403, which shows the error's message. Debug + 5xx -> debug page. Override with `resources/views/errors/{code|4xx|5xx}.html`. 405 rendered as JSON if any route on that path is JSON. OPTIONS on a path with other methods -> 200 + `Allow`.
 - **Browser + validation**: web-group route with session and not ExpectsJSON -> 302 back (Referer -> session previous URL -> `/`), errors + old input flashed (minus password fields and `DontFlash`). Routes without session -> 422 HTML page.
 - **JSON encoding** (web/response.go): `encoding/json/v2` `json.Marshal` (Go 1.27). Verified: `<`, `>`, `&` NOT escaped; `/` and non-ASCII emitted raw (PHP `JsonResponse` default options 0 -> `\/` and `\uXXXX`; byte-compare tests must decode, not string-match); nil slice -> `[]`, nil map -> `{}` (v1 would be `null`; PHP `[]`); nil pointer -> `null`; map keys NOT sorted (non-deterministic order for `map[string]any`; use structs for stable order); invalid UTF-8 -> marshal error -> 500. Struct fields without tag use Go field name. Paginators force `data: []` for empty pages (`nonNil`).
@@ -3232,6 +3465,7 @@ Byte-level answers for ports that must keep wire/DB compatibility. Quick answers
   - `SimplePaginator`: `current_page, current_page_url, data, first_page_url, from, next_page_url, path, per_page, prev_page_url, to` (no total/last_page/links).
   - `CursorPaginator`: `data, path, per_page, next_cursor, next_page_url, prev_cursor, prev_page_url`.
   - `from`/`to`/`next_page_url`/`prev_page_url` are `null` when absent.
+  - **PHP's `PostResource::collection($paginator)` has another shape:** `{data, links: {first, last, prev, next}, meta: {current_page, from, last_page, links, path, per_page, to, total}}`. Build it with structs from the paginator's methods. `pagination.Link` has no JSON tags and its label is plain text (`« Previous`), so map it to your own struct with `&laquo; Previous`, `Next &raquo;`, and `null` for an empty URL or page.
 - **Trailing slash** (web/kernel.go `trimTrailingSlashes`): `/users/` is routed internally as `/users` (no redirect; PHP's .htaccess 301-redirects). Directories under `public/` keep their slash. Encoded `%2F` at end of a param kept.
 - **Method spoofing** (middleware/spoofing.go `SpoofMethods`, global): only on POST; precedence `X-HTTP-Method-Override` header > `_method` body field (urlencoded or multipart, first 64 KiB only) > `_method` query param; only PUT/PATCH/DELETE accepted (case-insensitive).
 
@@ -3239,7 +3473,7 @@ Byte-level answers for ports that must keep wire/DB compatibility. Quick answers
 
 Answers from source; verify them before relying on a "drop-in" cutover.
 - **Session cookie name:**
-  - Default is `slug(APP_NAME)+"_session"` (`config/config.go:305`, `slug` lowercases, strips non-ASCII and joins words with `_`), the same as PHP's `Str::slug(APP_NAME,'_').'_session'`. `SESSION_COOKIE` overrides it.
+  - Default is `slug(APP_NAME)+"_session"` (`config/config.go`, `slug`), such as `laravel_session`. PHP skeletons up to Laravel 11 use the same name; newer ones use hyphens (`laravel-session`), so read `config/session.php`. `SESSION_COOKIE` overrides it.
   - The cookie lives for `SESSION_LIFETIME` via Max-Age, or for the browser session if `SESSION_EXPIRE_ON_CLOSE` is set.
   - With a store driver, the value is the 40-char `[A-Za-z0-9]` session ID (`session/session.go` `NewID`/`ValidID`), the same shape as PHP.
 - **Cookie encryption is wire-compatible with PHP:**
@@ -3255,42 +3489,42 @@ Answers from source; verify them before relying on a "drop-in" cutover.
 - **Database sessions table differs:**
   - `session.CreateTable` (`session/migration.go`) creates `id` string PK, `user_id` bigint nullable indexed, `ip_address` string(45) nullable, `user_agent` text nullable, `payload` longText, and **`last_activity` TIMESTAMP (indexed)**.
   - PHP's table has the same columns but `last_activity` is an INTEGER unix epoch.
-  - `DatabaseStore.Read` scans `last_activity` into `time.Time` and compares it with `now - lifetime`. Against a PHP table the integer column either errors or misreads, so **drop/recreate the `sessions` table** (or `TRUNCATE` plus `ALTER last_activity` to a timestamp) in a forward migration before switching `SESSION_DRIVER=database`.
+  - `DatabaseStore.Read` scans `last_activity` into `time.Time` and compares it with `now - lifetime`. Against a PHP table the integer column either errors or misreads, so give the Go sessions [their own table](#existing-php-database).
   - For UUID users, build the table yourself with `table.UUID("user_id")`.
   - Rows are upserted and the user ID comes from the session key `_auth.web.id`.
 - **`SESSION_ENCRYPT=true`** encrypts the stored payload with the same Encrypter (`middleware/session.go` `storeDriver`). A payload that won't decrypt starts empty.
 - **XSRF-TOKEN cookie:**
   - Set on every web response, not HttpOnly, and encrypted by `EncryptCookies` (it isn't in `Except`), like PHP.
-  - `X-XSRF-TOKEN` is decrypted with the cookie-name prefix check (`middleware/csrf.go`). The decrypted value must equal the session token, which is a new random 40-char string, so old PHP tokens fail after cutover. Expect a 419 on forms that were open during the cutover.
+  - `X-XSRF-TOKEN` is decrypted with the cookie-name prefix check (`middleware/csrf.go`). The decrypted value must equal the session token, which is a new random 40-char string, so old PHP tokens fail after cutover. Expect a 403 on forms that were open during the cutover.
 - **Rate-limit headers:** `X-RateLimit-Limit` / `X-RateLimit-Remaining` on success, plus `Retry-After` and `X-RateLimit-Reset` (unix) on 429 (`rate/rate.go` `Header`). These are the same names as PHP's ThrottleRequests. The counters live in the Go cache under `throttle:…|user:…`/`|ip:…` keys, so PHP counters don't carry over.
 - **Inertia session keys:** `inertia.flash_data`, `inertia.clear_history`, `inertia.preserve_fragment` (`inertia/page.go`, "the same as Inertia's Laravel adapter uses"). The payload format still differs (see above).
 
 ## Parity notes (data)
 
-- **Timestamp storage per driver** (source: db/values.go:101-108, db/schema_grammar.go:690-700): every `time.Time` is truncated to the connection precision (`DB_TIME_PRECISION`, default 6 = microseconds) and written in UTC. SQLite: text `"2006-01-02 15:04:05.999999999"` in UTC with no zone (trailing zeros trimmed), e.g. `2026-12-01 23:58:36.807358`; a whole-second value is byte-identical to PHP's `Y-m-d H:i:s`. Set `DB_TIME_PRECISION=0` for exact PHP byte parity on shared SQLite DBs (otherwise mixed-precision text still sorts correctly but equality on PHP-written values can fail). Reads accept PHP format, `T` separator, zones, date-only (`parseSQLiteTime`, db/values.go:263-281). Postgres: `Timestamp`/`Timestamps()` create `timestamp(6) without time zone` (PHP: `timestamp(0) without time zone`); no timestamptz builder. Writing microseconds into a PHP-created `timestamp(0)` column makes Postgres ROUND (possibly forward); set `DB_TIME_PRECISION=0` or migrate columns with `.Precision(6).Change()`. MySQL/MariaDB: `datetime(6)` (PHP: `timestamp`). All drivers read back as UTC: a PHP app with non-UTC `APP_TIMEZONE` stored local wall times that Go will read as UTC (shift) — convert data or keep UTC.
+- **Timestamp storage per driver** (source: `db/values.go`, `db/schema_grammar.go`): every `time.Time` is truncated to the connection precision (`DB_TIME_PRECISION`, default 6 = microseconds) and written in UTC. SQLite: text `"2006-01-02 15:04:05.999999999"` in UTC with no zone (trailing zeros trimmed), e.g. `2026-12-01 23:58:36.807358`; a whole-second value is byte-identical to PHP's `Y-m-d H:i:s`. Set `DB_TIME_PRECISION=0` for exact PHP byte parity on shared SQLite DBs (otherwise mixed-precision text still sorts correctly but equality on PHP-written values can fail). Reads accept PHP format, `T` separator, zones, date-only (`parseSQLiteTime`). Postgres: `Timestamp`/`Timestamps()` create `timestamp(6) without time zone` (PHP: `timestamp(0) without time zone`). Writing microseconds into a PHP-created `timestamp(0)` column makes Postgres ROUND (possibly forward); set `DB_TIME_PRECISION=0` or migrate columns with `.Precision(6).Change()`. MySQL/MariaDB: `datetime(6)` (PHP: `timestamp`). All drivers read back as UTC: a PHP app with non-UTC `APP_TIMEZONE` stored local wall times that Go will read as UTC (shift): convert data or keep UTC.
 - **JSON serialization of timestamps**: models are encoded with `encoding/json/v2` like every response, so `time.Time` encodes RFC 3339 with variable fraction in UTC: `"2026-11-10T09:00:00Z"` / `"2026-11-10T09:00:00.123456Z"` (docs example models.md / model-relationships.md "Serializing join rows"). PHP/Carbon emits `"2026-11-10T09:00:00.000000Z"` (always 6 digits). JS `Date` parses both; exact-string frontend/snapshot/contract tests differ. A custom JSON time type would be needed for byte parity (NOT FOUND in framework). `date.Date` → `"YYYY-MM-DD"`; `numeric.Decimal` → JSON string.
-- **migrations table**: name `migrations`, columns `id` (Increments), `migration` (String 255), `batch` (Integer), created only if missing (source: db/migrate.go:71, 217-231) = identical to PHP. Go treats a migration as ran when a row's `migration` equals the `db.Migration.Name`; keep PHP filenames (minus `.php`) as Names and PHP history is honored, new Go migrations get `max(batch)+1`. Rows for PHP migrations not in `All` show as `ran, not registered` (harmless). Each connection has its own table.
-- **Framework-owned tables vs PHP skeleton** (Go: cache/migration.go, queue/migration.go, session/migration.go, skeleton database/migrations/*.go; skeleton Names are `0001_01_01_000000_create_users_table`, `0001_01_01_000001_create_cache_table`, `0001_01_01_000002_create_jobs_table` — SAME as PHP, so on an existing PHP DB the Go versions never run and the PHP shapes remain):
-  - `users`: identical columns (id, name, email unique, email_verified_at nullable, password, remember_token, timestamps). Go's users migration also creates `sessions`; it does NOT create `password_reset_tokens` (resets are cache-backed).
-  - `sessions`: same columns (id string PK, user_id nullable indexed, ip_address(45), user_agent text, payload longText) but `last_activity` is a Timestamp in Go vs integer unix seconds in PHP; PHP `user_id` is `foreignId`, Go `BigInteger`.
+- **migrations table**: name `migrations`, columns `id` (Increments), `migration` (String 255), `batch` (Integer), created only if missing (source: `db/migrate.go`) = identical to PHP. Go treats a migration as ran when a row's `migration` equals the `db.Migration.Name`; keep PHP filenames (minus `.php`) as Names and PHP history is honored, new Go migrations get `max(batch)+1`. Rows for PHP migrations not in `All` show as `ran, not registered` (harmless). Each connection has its own table.
+- **Framework-owned tables vs PHP skeleton** (Go: `cache/migration.go`, `queue/migration.go`, `session/migration.go`). The skeleton's migrations are `0001_01_01_000000_create_users_table` (PHP's name, so it counts as run), `..._000001_create_sessions_table`, `..._000002_create_cache_table` and `..._000003_create_jobs_table` (PHP has `000001_create_cache_table` and `000002_create_jobs_table`, so these three do run, and fail):
+  - `users`: identical columns (id, name, email unique, email_verified_at nullable, password, remember_token, timestamps). Go's users migration creates neither `sessions` (it has its own) nor `password_reset_tokens` (resets are cache-backed).
+  - `sessions`: same columns (id string PK, user_id nullable indexed, ip_address(45), user_agent text, payload longText) but `last_activity` is a Timestamp in Go vs integer unix seconds in PHP; `user_id` is the same.
   - `cache`: key PK, value mediumText same; `expiration` Timestamp (indexed) in Go vs integer in PHP. `cache_locks`: key, owner same; `expiration` Timestamp+index vs integer.
   - `jobs`: id, queue (indexed), payload longText, attempts; Go `attempts` Integer default 0 vs PHP unsignedTinyInteger; `reserved_at`/`available_at`/`created_at` Timestamps in Go vs unsigned integers in PHP.
   - `failed_jobs`: Go `job_id` string(36) unique vs PHP `uuid` string unique; Go `error` longText vs PHP `exception` longText; Go `failed_at` Timestamp without default vs PHP `useCurrent()`; Go adds index (connection, queue, failed_at); Go `connection`/`queue` are String vs PHP text.
   - `job_batches`: Go lacks `failed_job_ids`; Go `name` nullable; `options` LongText not null vs PHP mediumText nullable; `created_at`/`cancelled_at`/`finished_at` Timestamps vs integers. Go adds `job_batch_jobs` (batch_id, job_id, status; composite PK) with no PHP counterpart.
-  - (PHP column shapes above are from the Laravel 11/12 default skeleton migrations; diff against the app's actual `database/migrations/0001_01_01_*.php`.)
+  - (PHP column shapes above are from the Laravel 13 default skeleton; diff against the app's actual `database/migrations/0001_01_01_*.php`.)
   - `password_reset_tokens`: no Go table.
-  - Port action: on an existing PHP DB, add a forward migration that drops and recreates `cache`, `cache_locks`, `sessions`, `jobs`, `failed_jobs`, `job_batches` via the Go helpers (contents are transient; sessions/cache payloads aren't cross-compatible anyway) and drops `password_reset_tokens`, BEFORE switching `CACHE_STORE`/`SESSION_DRIVER`/`QUEUE_CONNECTION` to `database`.
-- **LIKE escaping**: `WhereLike`/`Where(col, "like", v)` bind the pattern verbatim; `%`, `_`, `\` from user input act as wildcards (source: db/query.go:791-813). Only the search `database` engine escapes: `likeEscaper` escapes `\ % _` with `\` and adds `escape '\'`; Postgres `ilike`, MySQL/MariaDB `lower(col) like lower(?)`, SQLite plain `like` (source: search/query.go:487-529). (PHP's `whereLike` also binds the pattern verbatim, so behaviour matches; Go's search `database` engine escaping is stricter than Scout's.)
-- **Bearer tokens in tests**: `client.WithToken(t)` = `WithHeader("Authorization", "Bearer "+t)` on a client sharing the cookie jar (source: webtest/webtest.go:140-142, laraveltest/auth.go:63).
-- **DB refresh strategy** (source: laraveltest/database.go:27-60,141-200, docs testing.md): `laraveltest.RefreshDatabase` gives each test PACKAGE (test binary) a numbered persistent copy `<db>_test_N` on Postgres/MySQL (created; user needs CREATE DATABASE), rebuilt from schema dump + migrations only when code/migrations/schema change (fingerprint); each client then runs in one never-committed transaction (requests, factories, `client.Context()` and `Command` share it; app transactions become savepoints; per-statement savepoints). SQLite: `sqlite::memory:` fresh in-memory DB migrated per client. Tests ignore `DB_CONNECTION` (copy named after `DATABASE_URL`). `SeedOnce` seeds committed rows into the copy. No truncation/migrate-fresh per test.
+  - Port action: on an existing PHP database, [rename the Go tables](#existing-php-database). Don't drop PHP's.
+- **LIKE escaping**: `WhereLike`/`Where(col, "like", v)` bind the pattern verbatim; `%`, `_`, `\` from user input act as wildcards (source: `db/query.go`, `whereLike`). Only the search `database` engine escapes: `likeEscaper` escapes `\ % _` with `\` and adds `escape '\'`; Postgres `ilike`, MySQL/MariaDB `lower(col) like lower(?)`, SQLite plain `like` (source: `search/query.go`). (PHP's `whereLike` also binds the pattern verbatim, so behaviour matches; Go's search `database` engine escaping is stricter than Scout's.)
+- **Bearer tokens in tests**: `client.WithToken(t)` = `WithHeader("Authorization", "Bearer "+t)` on a client sharing the cookie jar (source: `webtest/webtest.go`, `laraveltest/auth.go`).
+- **DB refresh strategy** (source: `laraveltest/database.go`, docs testing.md): `laraveltest.RefreshDatabase` gives each test PACKAGE (test binary) a numbered persistent copy `<db>_test_N` on Postgres/MySQL (created; user needs CREATE DATABASE), rebuilt from schema dump + migrations only when code/migrations/schema change (fingerprint); each client then runs in one never-committed transaction (requests, factories, `client.Context()` and `Command` share it; app transactions become savepoints; per-statement savepoints). SQLite: `sqlite::memory:` fresh in-memory DB migrated per client. Tests ignore `DB_CONNECTION` (copy named after `DATABASE_URL`). `SeedOnce` seeds committed rows into the copy. No truncation/migrate-fresh per test.
 
 ## Parity notes (auth/IO)
 
 - **bcrypt cost and `$2y$`:** default 12 rounds (`hash/hash.go` `Hasher.rounds`), `BCRYPT_ROUNDS` overrides (same as PHP). `Make` emits `$2y$...` (rewrites Go's `$2a$` prefix), so PHP can verify Go hashes. `Check` accepts `$2y$`, `$2b$`, `$2a$`, so existing PHP `users.password` rows work unchanged. `NeedsRehash` is true for any non-`$2y$` prefix or a different cost; `auth.Attempt` rehashes on login. Argon2 hashes are not readable (Check → false): users with argon hashes must reset passwords.
-- **Encryption payloads:** wire format identical to PHP (`crypt/crypt.go` `payload` struct, "shared with Laravel's other implementations"): base64(JSON `{"iv","value","mac","tag"}`), CBC = PKCS7 + `mac = hex(HMAC-SHA256(key, iv_b64 . value_b64))`, `tag:""`; GCM = 12-byte IV, `value`/`tag` split, `mac:""`. Fixtures in `crypt/fixtures_test.go` are payloads produced by PHP Laravel for all four ciphers, a previous key, and an `EncryptCookies` cookie, so **PHP → Go decrypt is tested**; Go → PHP works by the same format. Caveat: PHP `Crypt::encrypt()`/`encrypted` casts `serialize()` the value (`s:5:"hello";`), Go `Encrypt` JSON-encodes. So `encryptString` ↔ `EncryptString` and `encrypted:array`/`encrypted:json` casts (PHP JSON-encodes those, then `encryptString`) interchange; plain `encrypted` cast columns and `Crypt::encrypt` payloads decrypt in Go via `DecryptString` to PHP-serialized text you must unserialize (string case: strip `s:N:"..."`). Reuse the same `APP_KEY` and `APP_CIPHER`.
-- **Cache table schema:** Go `cache.CreateTables`: `cache(key string PK, value mediumText, expiration timestamp indexed)`, `cache_locks(key PK, owner string, expiration timestamp indexed)` (`cache/migration.go`). PHP: `expiration` is an **integer** Unix time and `value` is PHP-`serialize()`d. Go values are JSON. Not shareable: drop/recreate (or rename) the PHP `cache` tables at cutover; don't point both apps at one store. Default prefix `<app_slug>_cache_` matches PHP's default.
-- **Password reset tokens:** stored in the **default cache store** under key `password_reset:web:<userID>` as JSON `{"signature": hmac_sha256(APP_KEY, token+"\n"+email), "created": unix_ms}` (`auth/passwords.go`), 60 min TTL, single use via `CompareAndSwap`. PHP's `password_reset_tokens(email, token=bcrypt, created_at)` table is unused; outstanding PHP reset links stop working at cutover; the table can be dropped.
-- **API tokens:** no built-in storage. Docs pattern = SHA-256 hex in a column (`users.api_token`) looked up by `auth.Via` guard. Sanctum's `personal_access_tokens.token` is also hex SHA-256 of the plaintext part of `"{id}|{plaintext}"`, so existing Sanctum tokens can be honored with a hand-written guard (split on `|`, hash, compare, check `expires_at`, load `tokenable_id`). Abilities, `last_used_at` updates: write yourself.
+- **Encryption payloads:** wire format identical to PHP (`crypt/crypt.go` `payload` struct, "shared with Laravel's other implementations"): base64(JSON `{"iv","value","mac","tag"}`), CBC = PKCS7 + `mac = hex(HMAC-SHA256(key, iv_b64 . value_b64))`, `tag:""`; GCM = 12-byte IV, `value`/`tag` split, `mac:""`. Fixtures in `crypt/fixtures_test.go` are payloads produced by PHP Laravel for all four ciphers, a previous key, and an `EncryptCookies` cookie, so **PHP → Go decrypt is tested**; Go → PHP works by the same format. `encryptString` ↔ `EncryptString`, and all `encrypted` casts (`encrypted`, `encrypted:array`, `encrypted:json`), interchange with `crypt.Encrypted[string]` and `crypt.Encrypted[T]`: the cast does not serialize. Only the helper `Crypt::encrypt()` and `encrypt()` do (`s:5:"hello";`); read those with `DecryptString` and unserialize the text yourself. Reuse the same `APP_KEY` and `APP_CIPHER`.
+- **Cache table schema:** Go `cache.CreateTables`: `cache(key string PK, value mediumText, expiration timestamp indexed)`, `cache_locks(key PK, owner string, expiration timestamp indexed)` (`cache/migration.go`). PHP: `expiration` is an **integer** Unix time and `value` is PHP-`serialize()`d. Go values are JSON. Not shareable: give the Go app [its own tables](#existing-php-database) and don't point both apps at one store. Default prefix is `<app_slug>_cache_`, PHP's up to Laravel 11 (newer: `<app-slug>-cache-`).
+- **Password reset tokens:** stored in the **default cache store** under key `password_reset:web:<userID>` as JSON `{"signature": hmac_sha256(APP_KEY, token+"\n"+email), "created": unix_ms}` (`auth/passwords.go`), 60 min TTL, single use via `CompareAndSwap`. PHP's `password_reset_tokens(email, token=bcrypt, created_at)` table is unused; outstanding PHP reset links stop working at cutover.
+- **API tokens:** built-in tokens don't accept Sanctum's, and both want the table `personal_access_tokens`. See [API tokens](#api-tokens-sanctum--docs-api-authenticationmd).
 - **401 for unauthenticated:** `auth.ErrUnauthenticated` message "Unauthenticated." (same as PHP), status 401 (`auth/auth.go`). JSON body `{"message":"Unauthenticated."}` (`web/error.go` `errorJSON`; debug mode adds `error`/`trace`). HTML: redirect to route named `login` (saves `url.intended` on GET); with no `login` route, the 401 error page. PHP redirects to `route('login')` the same way.
 - **403 body:** `auth.Allow(false)` → `{"message":"This action is unauthorized."}` (PHP same text); `auth.Deny(msg)` → `{"message": msg}`; `DenyAsNotFound` → 404 "Not Found"; `DenyWithStatus(s)` → standard status text. Unverified email → 403 "Your email address is not verified."; HTML gets the built-in error page / your error page (Inertia `ErrorPage`).
 - **Verification links:** `{hash}` = hex sha1(email) like PHP; signature is hex HMAC-SHA256 of the link in `?signature=` with `?expires=` (`urls/signed.go` `sign`/`mac`), the same scheme as PHP `URL::temporarySignedRoute`, but cross-compatibility of PHP-issued links (key string form, absolute vs path-only URL) is untested. Treat in-flight PHP links as possibly broken; users can resend.
@@ -3299,13 +3533,13 @@ Answers from source; verify them before relying on a "drop-in" cutover.
 
 ## Parity notes (async)
 
-- **`jobs` table** (source: `queue/migration.go`, called from skeleton `database/migrations/0001_01_01_000002_create_jobs_table.go`): `id` (auto ID), `queue` string indexed, `payload` longText, `attempts` integer default 0, `reserved_at` **timestamp** nullable, `available_at` **timestamp**, `created_at` **timestamp**. Same column names as PHP, but PHP uses unsigned-int Unix epochs for `reserved_at`/`available_at`/`created_at` and `tinyInteger` attempts. Not interchangeable with a PHP `jobs` table.
+- **`jobs` table** (source: `queue/migration.go`, called from skeleton `database/migrations/0001_01_01_000003_create_jobs_table.go`): `id` (auto ID), `queue` string indexed, `payload` longText, `attempts` integer default 0, `reserved_at` **timestamp** nullable, `available_at` **timestamp**, `created_at` **timestamp**. Same column names as PHP, but PHP uses unsigned-int Unix epochs for `reserved_at`/`available_at`/`created_at` and `tinyInteger` attempts. Not interchangeable with a PHP `jobs` table.
 - **`failed_jobs`**: `id`, `job_id` string(36) unique, `connection`, `queue`, `payload` longText, `error` longText, `failed_at` timestamp; index (`connection`,`queue`,`failed_at`). PHP: `id`, `uuid` unique, `connection` text, `queue` text, `payload`, `exception`, `failed_at` timestamp default current. Renamed columns: `uuid`->`job_id`, `exception`->`error`.
 - **`job_batches`**: `id` string(36) PK, `name` nullable, `total_jobs`, `pending_jobs`, `failed_jobs`, `options` longText, `created_at`, `cancelled_at` nullable, `finished_at` nullable (all timestamps). PHP has `name` NOT NULL, `failed_job_ids` longText, and int-epoch `created_at`/`cancelled_at`/`finished_at`. Go adds **`job_batch_jobs`** (`batch_id`, `job_id`, `status` string(16), PK both ids); no `failed_job_ids`.
-- **Migration-name collision:** the skeleton names the migration `0001_01_01_000002_create_jobs_table`, the same as Laravel's default. On a PHP-created database already recorded in `migrations`, it counts as run and the Go-shaped tables are never created. Write a forward migration that drops/recreates `jobs`, `failed_jobs`, `job_batches` and creates `job_batch_jobs` (after draining the PHP queue) before switching `QUEUE_CONNECTION` to `database`.
-- **Payload compatibility: none.** Go payload (source: `queue/payload.go`, `payloadVersion = 1`) is JSON `{"version":1,"id":<UUIDv7>,"job":"app/jobs.ProcessPodcast","data":{...fields...},"dispatched_at":<unix>,"debounce_id","chain","batch","group","deduplication_id","trace","context","hidden_context"}`. PHP's is `{"uuid","displayName","job":"Illuminate\\Queue\\CallQueuedHandler@call","data":{"commandName","command":"O:...serialized PHP..."}}`. `decodePayload` rejects any payload whose `version` != 1, so a Go worker cannot run PHP jobs and PHP cannot run Go jobs. Drain PHP queues (and retry/clear PHP `failed_jobs`) before cutover, or run both workers on separate queues/connections during migration. Queued mail and SMS payloads are additionally encrypted with the app key. Cross-language handoff needs your own job that reads a plain JSON message (e.g. a custom `queue.Driver` or a table you poll).
+- **Table collision:** the skeleton's `create_jobs_table` creates `jobs`, `failed_jobs` and `job_batches`, which a PHP database already has. See [Existing PHP database](#existing-php-database).
+- **Payload compatibility: none.** Go payload (source: `queue/payload.go`, `payloadVersion = 1`) is JSON `{"version":1,"id":<UUIDv7>,"job":"app/jobs.ProcessPodcast","data":{...fields...},"dispatched_at":<unix>,"debounce_id","chain","batch","group","deduplication_id","trace","context","hidden_context"}`. PHP's is `{"uuid","displayName","job":"Illuminate\\Queue\\CallQueuedHandler@call","data":{"commandName","command":"O:...serialized PHP..."}}`. A Go worker fails a PHP payload at once (`was queued in payload format 0, which this application can't read`) and PHP cannot run Go jobs. Drain PHP queues (and retry/clear PHP `failed_jobs`) before cutover, or run both workers on separate queues/connections during migration. Queued mail and SMS payloads are additionally encrypted with the app key. Cross-language handoff needs your own job that reads a plain JSON message (e.g. a custom `queue.Driver` or a table you poll).
 - **Notifications table:** none. No `database` notification channel exists (source: `notification/` has only mail, plus `sms.Channel` and `slack.Channel` wired in `laravel.go`). PHP's `notifications` table (`id` uuid, `type`, `notifiable_type`/`notifiable_id` morphs, `data` text JSON, `read_at`, timestamps) has no Go counterpart; keep the table and read/write it with your own model, or write a package channel with `notification.NewChannel("database", ...)`.
-- **Broadcast auth endpoint:** `POST /broadcasting/auth`, registered under the **web** middleware group (session auth) when `Routes.Channels` is set (source: `router.go`, `routing/channels.go`). Reads `socket_id` and `channel_name` from form or JSON (Echo/pusher-js default). Responds `Cache-Control: no-store, private` with the Pusher-format grant JSON `{"auth":"<key>:<signature>","channel_data":"<json string>"}` (`channel_data` only for presence; source `broadcast/broadcast.go` `Grant`). Refusals are a bare 403; malformed requests 400. PHP's `Broadcast::routes(['middleware' => ['auth:sanctum']])` for token-authenticated SPAs/mobile has no documented equivalent (the route sits on web middleware only). `private-encrypted-*` refused.
+- **Broadcast auth endpoint:** `POST /broadcasting/auth`, registered under the **web** middleware group (session auth) when `Routes.Channels` is set (source: `router.go`, `routing/channels.go`). Reads `socket_id` and `channel_name` from form or JSON (Echo/pusher-js default). Responds `Cache-Control: no-store, private` with the Pusher-format grant JSON `{"auth":"<key>:<signature>","channel_data":"<json string>"}` (`channel_data` only for presence; source `broadcast/broadcast.go` `Grant`). Refusals are a bare 403; malformed requests 400. For PHP's `Broadcast::routes(['middleware' => ['auth:sanctum']])`, there is no documented equivalent: the route sits on web middleware only. `private-encrypted-*` refused.
 - **Broadcast event names:** Go type name (`OrderShipped`) instead of FQCN `App\Events\OrderShipped`; existing Echo code using the default namespace or `.listen('.App\\Events\\OrderShipped')` must change.
 - **Workflow tables:** Go-only (`workflow_runs`, `workflow_steps`, `workflow_waits`, `workflow_resumes`, `workflow_attributes`), not in the skeleton's migrations.
 
@@ -3325,7 +3559,9 @@ Merged from each part. "source only" = exists in code but undocumented.
 - Artisan signature DSL (`{id*} {--force}`), `$this->argument()/option()`.
 - `Process::pool`/`Process::concurrently` (use `task.Run`).
 - `action()` URL helper for controllers.
-- Maintenance mode docs (exists in source only: `laravel down/up`, `laravel.IsDownForMaintenance`, `middleware.PreventRequestsDuringMaintenance`); no cache-store maintenance driver.
+- Maintenance mode (`down`, `up`, `app()->isDownForMaintenance()`), removed in 0.3.0.
+- PHP translation files (`lang/en/*.php`), `a|b` plural strings; only JSON files keyed by the English text.
+- MCP servers (`laravel/mcp`).
 - `Context` facade (dehydrate/hydrate custom data): only `log.With`/`log.WithHidden` + `context.WithValue`.
 - Source only (undocumented): `urls.Has`, `urls.TemporarySignedURL`, `urls.TemporarySignedURLUntil`, `urls.Verify`; `numeric.New/FromInt/Parse/MustParse`.
 
@@ -3334,20 +3570,18 @@ Merged from each part. "source only" = exists in code but undocumented.
 - `Route::pattern`, `Route::bind`, `->withTrashed()`, `->missing()`, `->scopeBindings()`, `Route::controller()`, `apiResource`, `->shallow()`, resource `names()`/`parameters()` maps, `Route::current()`
 - Implicit route-model binding in handler signature (explicit `model.FromRoute` only); auto-derived route names for non-resource routes
 - Invokable controllers, controller middleware / `HasMiddleware`, method injection
-- Middleware string aliases & `:param` syntax, `terminate()` (use `r.OnFinish`), `$middlewarePriority`
+- Middleware string aliases & `:param` syntax, `terminate()` (use `r.AfterResponse`), `$middlewarePriority`
 - `$request->input/all/only/except/has/filled/missing/merge/boolean/date/enum`, `$request->file()`, `hasFile`, `userAgent()`, `fullUrlIs()`
-- Pipe-string rules, `Validator::make`, `after()`/`withValidator`/`prepareForValidation`/`passedValidation`, lang validation files/`attributes()`, `required_if`/`_with`/`_without`/`_unless`/`accepted_if`/`prohibited_if`/`exclude*` rules (use `rule.When`), `Rule::enum`, `dimensions`, `active_url`, `mimetypes`, `in_array`, `prohibits`, `any_of`, `Password::uncompromised`
-- API Resources (`JsonResource`, `ResourceCollection`, `whenLoaded`, `additional`), response macros, `redirect()->away()/action()`, bulk `withHeaders`
+- Pipe-string rules, `Validator::make`, `after()`/`withValidator`/`prepareForValidation`/`passedValidation` (do it in the handler after `r.Validate`; return `web.Invalid(field, message)`), PHP lang validation files/`attributes()`, `required_if`/`_with`/`_without`/`_unless`/`accepted_if`/`prohibited_if`/`exclude*` rules (use `rule.When`), `Rule::enum`, `dimensions`, `active_url`, `mimetypes`, `in_array`, `prohibits`, `any_of`, `Password::uncompromised`
+- API Resources (`JsonResource`, `ResourceCollection`, `whenLoaded`, `additional`), response macros, `redirect()->away()/action()`
 - Error-type `report()`/`render()`/`context()` methods, `reportable`/`renderable` registries, `abort_if`/`abort_unless`, `ShouldntReport`
 - Paginator `through()`, `fragment()`, `setPageName()`, `useBootstrap()`, request-driven `per_page`
 
 ## Not available (HTTP-2)
 
 - Blade itself: `@parent`, `@push`/`@stack`/`@prepend`, `@once`, `@php`, `@inject`, `@env`/`@production` (use `{{if eq config.App.Env "production"}}`), `@props`/`@aware`, anonymous `<x-…>` component tag syntax, `View::composer`/`View::creator`.
-- Translation helpers in templates (`__()`, `@lang`, `trans_choice`); no localization doc exists.
 - `asset()` / `secure_asset()` helper (use absolute `/path` for `public/` or `viteAsset`).
 - `@routes` / Ziggy / Wayfinder route export to JS.
-- `Inertia::share()` outside the middleware `Share` func.
 - `Cookie::queue()` / queued cookies.
 - `session()->increment/decrement/push/remember/missing`; a global `session()` helper.
 - Named rate limiters (`RateLimiter::for`, `throttle:name` string middleware); fixed-window limiter semantics.
@@ -3363,11 +3597,11 @@ Merged from each part. "source only" = exists in code but undocumented.
 - `$casts` array, custom cast classes, `AsCollection`, date serialization format per attribute.
 - Observer classes; `saving/saved/retrieved/restoring/replicating` events; `withoutTimestamps`, `touch()` (internal `touched` only), `isDirty/getChanges` (only `model.Updated.Changes`).
 - Per-model `$connection`, `$primaryKey`/`$keyType`/`$incrementing` overrides (key is always field `ID`).
-- `firstOrNew`, `findOr`, `firstOr`, `firstWhere`, `syncWithoutDetaching`, `dissociate`, `push`, `saveMany`, `withDefault`, `withWhereHas`, `$with` default eager loads, `preventLazyLoading` (lazy loading doesn't exist).
+- `firstOrNew`, `findOr`, `firstOr`, `firstWhere`, `dissociate`, `push`, `saveMany`, `withDefault`, `$with` default eager loads, `preventLazyLoading` (lazy loading doesn't exist).
 - Morph map (`Relation::enforceMorphMap`) as a central registry: per-model `MorphName()` method instead.
 - Migration `down()`, `migrate:rollback`, `migrate:reset`, `migrate:refresh`.
-- Schema: `timestampTz`, `timestampsTz`, `dateTimeTz`, `softDeletesTz`, `foreignIdFor`, `password_reset_tokens` helper.
-- Query builder: `dd()/dump()`, `whereAny/whereAll`, named bindings, automatic LIKE escaping.
+- Schema: `dateTimeTz`, `foreignIdFor`, `password_reset_tokens` helper.
+- Query builder: `dd()/dump()`, `whereAny/whereAll`, named bindings.
 - Scout: `toSearchableArray`, Algolia driver, `makeAllSearchable()` (use `search:import`).
 - Testing: `DatabaseMigrations`, `DatabaseTruncation`, `LazilyRefreshDatabase`, `DatabaseTransactions` variants, `Carbon::setTestNow` (use `client.Travel*`).
 - Custom JSON time format matching Carbon (`.000000Z`).
@@ -3375,12 +3609,11 @@ Merged from each part. "source only" = exists in code but undocumented.
 ## Not available (auth/IO)
 
 - Multiple guards / `Auth::guard('admin')` / more than one `auth.Session` per app
-- Sanctum: `personal_access_tokens`, `createToken`, token abilities, SPA cookie auth, `auth:sanctum`
+- Sanctum's own token format and table in the built-in API tokens (see [API tokens](#api-tokens-sanctum--docs-api-authenticationmd)); Fortify's two-factor columns
 - Passport / OAuth server
-- `password.confirm` middleware / `RequirePassword` / `password.confirmed_at`
 - `Gate::define`, `Gate::before`/`after` (global), policy registration/discovery, `can:` route middleware, `@can` without `ViewFuncs` registration
 - `Password::broker()` (multiple brokers), password status constants, `Password::defaults()`, `password_reset_tokens` table
-- `MustVerifyEmail` interface, `Registered` event auto-sending verification
+- `Registered` event auto-sending verification
 - Socialite OAuth1 (Twitter), `->stateless()`
 - Argon2 / argon2id hashing driver
 - `Cache::forever` / `rememberForever` (ttl<=0 deletes), cache tags, `Cache::decrement` (use negative `Increment`), `Cache::many` with defaults
@@ -3391,16 +3624,16 @@ Merged from each part. "source only" = exists in code but undocumented.
 
 ## Not available (async)
 
-- Unique jobs (`ShouldBeUnique`, `uniqueId`, `uniqueFor`, `ShouldBeUniqueUntilProcessing`): only debouncing (`DebounceFor`/`DebounceID`, latest wins) exists.
+- `ShouldBeUniqueUntilProcessing` (`ShouldBeUnique` is `queue.Options{Unique, UniqueFor}`).
 - Built-in job middleware `WithoutOverlapping`, `RateLimited`/`RateLimitedWithRedis`, `ThrottlesExceptions`, `Skip`: write `queue.Middleware` funcs (rate limiting via `rate.Attempt` is built into release handling).
 - `ShouldBeEncrypted` for arbitrary jobs (only queued mail/SMS are encrypted).
 - `dispatchIf`/`dispatchUnless`/`dispatchAfterResponse`; `Bus::dispatchChain` closures; closures as jobs (`dispatch(function () {...})`).
 - Worker flags `--tries`, `--timeout`, `--backoff`, `--memory`, `--rest`, `--once`; commands `queue:listen`, `queue:monitor`, `queue:prune-failed`, `queue:table`/`queue:failed-table`/`queue:batches-table`.
 - Queue drivers `beanstalkd`, `null`; Horizon.
-- Event subscribers (`subscribe()`), string wildcard listeners (`'orders.*'`), `make:event`, `make:listener`, `make:mail`, `make:notification`, `event:list`.
-- Model events other than `Created`/`Updated`/`Deleted` (no `creating`, `saving`, `saved`, `updating`, `deleting`, `retrieved`, `restored`, `forceDeleted`); observers.
+- Event subscribers (`subscribe()`), string wildcard listeners (`'orders.*'`), `make:event`, `make:listener`, `make:mail`, `make:notification`.
+- Model events other than `Created`/`Updated`/`Deleted` (`creating`, `updating`, `deleting` are hook methods on the model; no `saving`, `saved`, `retrieved`, `restored`, `forceDeleted`); observers.
 - Notification channels `database` and `broadcast`; `notifications` table, `Notifiable` trait (`notify()`, `notifications()`, `unreadNotifications`, `markAsRead`); `Notification::route` beyond `notification.Routes`; `shouldSend`; Vonage/Twilio/other SMS providers.
-- Mail transports SMTP, sendmail, Mailgun, Postmark, `array`; Markdown mail (`markdown:` content), `Mail::alwaysTo`, `Mailable::locale`.
+- Mail transports SMTP, sendmail, Mailgun, Postmark, `array`; Markdown mail (`markdown:` content), `Mail::alwaysTo`.
 - Broadcast drivers Pusher (as a named driver; works via `Driver: "reverb"` + URL), Ably, Redis; encrypted private channels; `Broadcast::routes` with custom (e.g. Sanctum) middleware; broadcast auth for token-only clients.
 - Reverb horizontal scaling / production server mode; `reverb:restart`.
 - Scheduler `timezone()`, `evenInMaintenanceMode()`, `runInBackground()` (implicit), `emailOutputTo`, `pingBefore`/`thenPing`, `description()`, `schedule:test`.
@@ -3413,7 +3646,7 @@ Merged from each part. "source only" = exists in code but undocumented.
 - `laravel.Once` / `laravel.OnceFor` (per-request memoization, goroutine-safe, generic).
 - `task` package: `Run`, `Both`, `NewGroup`, `First`, `Map`, `Each`, `Timeout` (-> 504), `Sleep`, `Go`.
 - Ticks (`laravel.Tick`, `laravel.Host`, `laravel.CurrentHost`, `RunOnShutdown`, `WithTicks`).
-- `r.Background` / `laravel.Background` with graceful-shutdown wait; `r.OnFinish`.
+- `r.Background` / `laravel.Background` with graceful-shutdown wait; `r.AfterResponse`; `laravel.OnFinish`/`OnFinishFor`.
 - `log.WithHidden`/`log.Hidden[T]` (values carried to jobs but not logged).
 - `head` package with `jsonld` structured data and Inertia `serverHead`.
 - `date.Date` calendar-date type; app-controllable clock via `date.Now(ctx)`.
@@ -3446,7 +3679,7 @@ Merged from each part. "source only" = exists in code but undocumented.
 - `inertia.Middleware{ErrorPage: "Error"}` renders errors through an Inertia page; `RootID`; `AllErrors`; `PreserveBigIntegers` (`{"$bigint": …}`).
 - Live props (`.Live`, `.LiveOn`, `.Throttle`, `BroadcastProps`) tied to broadcasting.
 - Head metadata sent as the reserved `head` prop + `serverHead: true` client option; `{{.Head}}` in the root view.
-- CSRF `Sec-Fetch-Site` origin check, `AllowSameSite`, `OriginOnly` (403 instead of 419).
+- CSRF `Sec-Fetch-Site` origin check, `AllowSameSite`, `OriginOnly`.
 - Throttle `WithBucket` / `WithKey` / `Globally` / `WithLimits`; `TooManyAttemptsError.On(field, msg)` → validation error; rate-limited jobs auto-release.
 - `log.With` / `log.WithHidden` context propagated into dispatched jobs; per-package log levels (`LOG_LEVEL=info,sms=debug`); per-channel level/format; `laravel-cloud-socket` channel; `LogHandler`/`Logger` options.
 - Built-in OpenTelemetry tracing with auto spans and data redaction; `tracing.Start`; `TracerProvider` option.
@@ -3459,7 +3692,7 @@ Merged from each part. "source only" = exists in code but undocumented.
 - `crypt.Encrypted[T]` refuses JSON encoding unless `json:"-"` (secret-leak guard).
 - `validation.Sometimes[T]` in `db.Values` for true PATCH semantics.
 - `model.Changes{Attached, Detached, Updated}` from Sync/Toggle; `model.Updated[T].Changed("col")` with Old/New.
-- `WithQuery`/`LoadQuery` limits apply per parent (`LimitPer` on raw queries); `of_many=max:col` on has_one/morph_one/has_one_through.
+- `WithWhere`/`LoadWhere` limits apply per parent (`LimitPer` on raw queries); `of_many=max:col` on has_one/morph_one/has_one_through.
 - Typed aggregate fields (`model:"count"`, `sum=`, `avg=`, `min=`, `max=`, `exists=`).
 - `db.TransactionWithAttempts`, `db.AfterCommit`, `db.Concurrent`, `db.Outside`, `db.FailureOf` classification, `db.Open` for runtime databases, `PreventStaleDatabaseReads` middleware, `db.Writer`/`db.ReadFromWriter`.
 - `WhereDistinctFrom`/`WhereNotDistinctFrom`, `WherePast/Future/Today/...`, `WhereVectorSimilarTo`/`OrderByVectorDistance`, `db.FullText` with modes, `UpsertSet`+`db.Excluded`, `InsertReturning/UpdateReturning/DeleteReturning`.
@@ -3475,7 +3708,7 @@ Merged from each part. "source only" = exists in code but undocumented.
 - `hash.Password` rule (72-byte limit) and `hash.ErrTooLong`
 - `crypt.Encrypted[T]` generic encrypted columns with `UsesPreviousKey()` and JSON-refusal
 - `cache.Flexible` with background refresh on a non-cancelled ctx, `cache.Memo`, `failover` store, `discard` store, `CompareAndSwap`, lock `Refresh`/`RefreshFor`, DB cache writes joining transactions, debug cache logging
-- `redis.From(ctx).Add/Remove` runtime connections
+- `redis.Manager(ctx).Add/Remove` runtime connections
 - `feature.Define` typed scopes and rich values, `.Before`, `.ForGuests()`, `feature.Load`, `feature.Find`/`Set`, `feature:purge --except-defined`
 - Read-through disks with promotion, `TemporaryUploadURL`, local temporary URLs signed with APP_KEY, built-in S3 signing (no SDK), Laravel Cloud buckets auto-added
 - HTTP client `URLParameters` placeholders, `TotalTimeout`, `Retry-After` honoring, `Stream` + `httpclient.Events` (SSE), `AnswerFunc`/`NewSequence` fakes, `AllowStrayRequests` patterns
@@ -3519,10 +3752,10 @@ Merged from each part. "source only" = exists in code but undocumented.
 |---|---|---|
 | `routes/web.go` | `route.Get("/", welcome.Show)` + a `route.Fallback` returning `web.Abort(404)` | replace routes; keep `Web(route *routing.Router, cfg *config.Config)` signature; drop the fallback unless the PHP app has one |
 | `routes/api.go` | `route.Get("/version", version)` returning `{"laravel": laravel.Version}` | delete the route (and `version` func) |
-| `routes/channels.go` | `channel.Private("example-channel", ...)` returning `true` | delete; remove `Channels` from `laravel.Routes` if the PHP app has no broadcasting (else `/broadcasting/auth` is mounted) |
+| `routes/channels.go` | `channel.Private("example-channel", ...)` open to any signed-in user | delete; remove `Channels` from `laravel.Routes` if the PHP app has no broadcasting (else `/broadcasting/auth` is mounted) |
 | `handlers/welcome/welcome.go` | `inertia.Render("Welcome", inertia.Props{"laravelVersion": ...})` | delete package |
 | `resources/js/pages/Welcome.tsx` | welcome page | delete; keep `Error.tsx` if `inertia.Middleware{ErrorPage: "Error"}` stays |
-| `resources/images/{sky.webp,laravel.svg}` | welcome-page images | delete |
+| `resources/js/welcome/artwork.tsx` | welcome-page artwork | delete |
 | `events/example.go` | `type ExampleEvent struct{ ID uint64 }` | delete |
 | `listeners/example.go` | `HandleExample(ctx, events.ExampleEvent) error` | delete; empty `listeners.All` (`listeners/listeners.go` lists `laravel.Listen(HandleExample)`) |
 | `jobs/jobs.go` | `var All = []any{}` | keep (registry) |
@@ -3533,22 +3766,24 @@ Merged from each part. "source only" = exists in code but undocumented.
 | `tests/feature/api_test.go` | `GetJSON("/api/version")` | delete |
 | `database/seeders/seeders.go` | `database` seeder creating "Test User" / `test@example.com` via `factories.User` | replace with the PHP `DatabaseSeeder` |
 | `database/factories/user.go`, `models/user.go` | default `User` model/factory | adapt to the PHP `users` columns |
-| `database/migrations/0001_01_01_00000{0,1,2}_*.go` | users(+sessions), cache, jobs tables; names equal Laravel's defaults | keep names if porting onto a PHP DB (history honored), see Parity traps for the shape mismatch |
+| `database/migrations/0001_01_01_00000{0,1,2,3}_*.go` | users, sessions, cache, jobs tables | keep; on a PHP database follow [Existing PHP database](#existing-php-database) |
 | `.env.example` | `DATABASE_URL=postgres://...`, `SESSION_DRIVER=database`, `CACHE_STORE=database`, `QUEUE_CONNECTION=database`, `LOG_CHANNEL=stderr` | copy PHP values; `LOG_CHANNEL=stack`/`single` refuses to boot |
 | `bootstrap/app.go` `Drivers` | `postgres.Driver` | switch to `sqlite.Driver` / `mysql.Driver` to match the PHP DB, then `go mod tidy` |
 
 Keep: `main.go`, `bootstrap/app.go`, `services/services.go`, `resources/resources.go`, `resources/views/app.html`, `resources/js/app.tsx`, `resources/css/app.css`, `tests/tests.go`, `database/schema/schema.go`, `vite.config.ts`, `package.json`, `.agents/skills/`, `AGENTS.md`.
 
-## Addenda from the Go trial port (verified on go.laravel.com v0.1.0)
+## Addenda from the trial ports (rechecked on go.laravel.com v0.7.0)
 
-- **Raw response bytes:** no `web.Raw`/`web.Bytes`. Build `&web.Response{Status: s, Header: http.Header{"Content-Type": {"application/json"}}, Body: b}` (exported fields, `web/response.go:28`).
-- **`r.PeekBody(n)`** (`web/body.go:64`) reads the body without consuming it: the way to read JSON in middleware, and on GET (PHP's `input()` reads JSON bodies on any method).
-- **Scalar queries:** `db.SelectOne[int64](ctx, "select count(*) from ...")` (`db/context.go:181`) scans into a scalar, not only structs.
+- **Raw response bytes:** no `web.Raw`/`web.Bytes`. Build `&web.Response{Status: s, Header: http.Header{"Content-Type": {"application/json"}}, Body: b}` (exported fields, `web/response.go` `Response`).
+- **`r.PeekBody(n)`** (`web/body.go` `PeekBody`) reads the body without consuming it: the way to read JSON in middleware, and on GET (PHP's `input()` reads JSON bodies on any method).
+- **Scalar queries:** `db.SelectOne[int64](ctx, "select count(*) from ...")` (`db/context.go` `SelectOne`) scans into a scalar, not only structs.
 - **No-op updates:** `model.Update` dirty-checks and skips `updated_at` when nothing changed (`model/write.go`), like Eloquent's `isDirty`, so `updatedAt` stays identical.
-- **Factory states:** the definition's states are `func(*factory.Faker, *M)` (`factory/factory.go:18,58`); `laraveltest.Client.Create[M](f, states ...func(*M))` (`laraveltest/factory.go:27`) takes `func(*M)`. Creating a parent inside a state fails with `db: a nested transaction on this transaction`; create parents first.
-- **Optional auth:** `auth.Via` 401s on a nil user (`auth/middleware.go:90-118`); `auth.User[T](ctx)` panics without a guard in ctx (`auth/auth.go:69`). Resolve optional users in your own API-stack middleware under your own ctx key.
-- **Storage routes:** `mountDisks` (`storage.go:21`) adds `ANY <Mount>/{fallback...}` for each `config.LocalDisk` with a `Mount`; clear `Mount` in `Options.Configure` to drop them.
-- **405 body:** compact `{"message":"Method Not Allowed"}`; the allowed methods are on `(*web.Error).Header["Allow"]` (`routing/table.go:379`). Laravel 9 wording is "…is not supported for this route. Supported methods: …".
+- **Factory states:** the definition's states are `func(*factory.Faker, *M)` (`factory/factory.go` `State`); `laraveltest.Client.Create[M](f, states ...func(*M))` (`laraveltest/factory.go` `Create`) takes `func(*M)`. Creating a parent inside a state fails with `db: a nested transaction on this transaction`; create parents first.
+- **Optional auth:** `auth.Via(guard).Optional()` lets guests through, and `r.User` is then nil for them. Without it `auth.Via` answers 401, and `auth.User[T](ctx)` panics on a route with no guard at all.
+- **Storage routes:** `mountDisks` (`storage.go`) adds `GET|HEAD|PUT <Mount>/{path...}`, named `storage.<disk>`, for each `config.LocalDisk` with a `Mount`; clear `Mount` in `Options.Configure` to drop them.
+- **405 body:** compact `{"message":"Method Not Allowed"}`; the allowed methods are in the response's `Allow` header. Laravel 9 wording is "…is not supported for this route. Supported methods: …", newer versions say "…for route api/user…".
+- **Unknown path, other method:** with a PHP `Route::fallback`, `POST /nowhere` is a 405 (the fallback answers GET there). Go answers 404.
+- **Fallback and `/api`:** PHP's web fallback also answers unknown `/api/...` paths. Go answers those with its own JSON 404 unless `routes/api.go` has a `route.Fallback` too.
 - **Relation order:** without `orderBy`, rows come back in the query plan's order (e.g. via a unique `(article_id, tag_id)` index), not insertion order. Mirror Eloquent's SQL shape for byte parity.
 - **Test client floats:** `float64(123.0)` JSON-encodes as `123`, so PHP data-provider cases built on `123.0` need a raw body.
 - **Laravel 9 validation semantics** a hand-written validator must reproduce: presence vs implicit rules, `sometimes`, `nullable`, `unique` only when no earlier rule failed, stop after an implicit failure, `getSize` per numeric/array/string, raw wildcard display names, the "(and N more errors)" summary suffix, and `Password::min` running its own `string|min`. `validated()` with both `tags` and `tags.*` rules returns the list once; setting each dotted key turns it into an object.
