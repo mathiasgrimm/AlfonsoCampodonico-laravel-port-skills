@@ -791,7 +791,7 @@ impl ServiceProvider for Billing {
 | Core env defaults (`APP_*`, `SESSION_*`, `CACHE_STORE`, `SERVER_*`, `LOG_CHANNEL`) | same | same | both configuration.md |
 | Test env overrides | same list | same list | go:app/tests/tests.go; rust:app/src/testing.rs |
 | 404 JSON for missing model | `"Not Found"` -> ``"No query results for model `X` ..."`` | reverse | go:src/web/error.go `PublicMessage`; rust:crate/laravel-rust-database/src/model/mod.rs `first`, `fmt` |
-| Debug error JSON keys | `error`,`trace` -> `type`,`file`,`line` | reverse | go:docs/errors.md; rust:docs/errors.md |
+| Debug error JSON keys | `error`,`trace` -> `error`,`file`,`line`,`causes` | reverse | go:docs/errors.md; rust:docs/errors.md |
 | JSON log line shape | flat `request_id` -> nested `request.id`, `fields{}` | reverse | go:docs/logging.md; rust:docs/logging.md |
 | Daily log file name | `laravel-YYYY-MM-DD.log` -> `laravel.YYYY-MM-DD.log` | reverse | same |
 | `LOG_LEVEL` per-package syntax | `app/orders=debug` -> `app=debug` (EnvFilter); `RUST_LOG` overrides | reverse | rust config/logging.rs `Logging` |
@@ -860,10 +860,10 @@ pub fn web(route: &mut Router) { route.get("/users/{user}", users::show); }
 ```
 
 - Go `Bare` = Rust `.routes()`. In Rust, `web`/`api`/`routes` may be called more than once.
-- Verbs: Go `Get/Post/Put/Patch/Delete/Options/Match([]string{..},h)/Any`; Rust `get/post/put/patch/delete/options/on(&[Method::GET, ..], h)/any`. GET also answers HEAD on both.
+- Verbs: Go `Get/Post/Put/Patch/Delete/Options/Match([]string{..},h)/Any`; Rust `get/post/put/patch/delete/options/on(&[Method::GET, ..], h)/any`. GET also answers HEAD on both. Go's `Any` takes every method, `QUERY` and custom ones included; Rust's `any` only the seven usual ones (`rust:crate/laravel-rust-http/src/routing/router.rs` `any`).
 - `Redirect/PermanentRedirect` = `redirect/permanent_redirect` (302/301). `route.View("/about","about",nil)` takes a data arg; Rust `route.view("/about","about")` takes none. `route.Inertia` = `route.inertia`.
-- Health route: Go answers 200 before any middleware. Rust answers 200 once booted and 503 if boot failed (rust:docs/routing.md "Health"). Go's `route:list` shows it, Rust's doesn't.
-- `route:list`: the same flags (`--middleware/-v --json --path --handler --method`); only Go has `--name`. Rust also lists `/api/{fallback}`.
+- Health route: Go answers 200 before any middleware. Rust answers 200 once booted and 503 if boot failed (rust:docs/routing.md "Health"). Go's `route:list` shows it, Rust's doesn't. The same goes for the local disks' mounts, `/storage/..` and `/storage/private/local/..`, which both serve by default (run).
+- `route:list`: the same flags (`--middleware/-v --json --path --handler --method`); only Go has `--name`. Both list `/api/{fallback}`; when the app has its own, Go lists the framework's next to it.
 
 Evidence: go:docs/routing.md, rust:docs/routing.md.
 
@@ -950,6 +950,7 @@ route.Resource("photos", routing.Resource{Index: photos.Index, Show: photos.Show
 route.Singleton("profile", routing.Singleton{Show: profile.Show, Edit: profile.Edit})
 route.Prefix("/photos/{photo}").Name("photos.").Resource("comments", ..)  // nested
 // names photos.index etc.; "blog-posts" -> {blog_post}
+// "photos" in web and in api: the same names twice stop the app at startup, so add .Name("api.") to one group
 ```
 
 ```rust
@@ -971,6 +972,7 @@ resource!(photos).without_middleware_for::<T>([Action::Index]);
 | `_method` field, template `{{methodField "DELETE"}}` | `_method` field, hidden input written by hand | |
 | `.Limits(web.Limits{Body, Uploads, Fields, Files})`, `web.NoLimit` | middleware `LimitBody::megabytes(10)`, `LimitUploads::megabytes(500)`, `::bytes(..)`, `::none()` | Go defaults Body 2 MiB, Uploads 16 MiB, Fields 1000, Files 20; over limit = 413 on both |
 | Fields limit counts JSON body, form body, query string | 1,000 fields for forms; for JSON, all keys together may take ten times the body limit (20 MB by default), then 413 | `SERVER_MAX_INPUT_VARS`, `SERVER_MAX_FILE_UPLOADS` on both |
+| `m.StatefulAPI = true` in `bootstrap/app.go` | `middleware.stateful_api()` | the browser session works on API routes; both need the session guard |
 | `.Timeout(d)` route/router, default 30s, `0` = none, 503 | `Timeout::after(2.minutes())`, `Timeout::none()` | closest setting to the route wins (Rust) |
 | Go: `AllowedOriginPatterns` match any part of the origin, so anchor them: `^https://pr-\d+\.example\.com$` | `OriginPattern::new(..)` adds `^(?:..)$` itself | security: an unanchored Rust pattern copied to Go also allows `https://pr-1.example.com.evil.test` |
 | `m.Replace(middleware.HandleCORS{Paths, AllowedOrigins, AllowedOriginPatterns []*regexp.Regexp, AllowedMethods, AllowedHeaders, ExposedHeaders, MaxAge, AllowCredentials})` | `src/config/cors.rs`: `Cors{paths, methods: Allowed::Any, origins: Allowed::only([..]), origin_patterns, headers, exposed_headers, max_age, credentials}`; middleware `HandleCors` | CORS is code in Go, a config file in Rust |
@@ -1295,6 +1297,7 @@ laravel::report(err);
 ```
 
 - Panics become 500 on both.
+- 405 (run): Go's `Respond` sees the `Allow` header. Rust adds it after `errors.respond`, so a body that lists the allowed methods goes in a global middleware (`middleware.append`), where the 405 has its header but no rendered body yet.
 - Inertia error page: Go `inertia.Middleware{ErrorPage: "Error"}`; Rust `fn error_page(&self) -> Option<&str>`.
 
 ---
@@ -1596,7 +1599,7 @@ errors.render(|invalid: &InvalidSignature, _req, status| {
 | Empty list encoding | Go nil slice `[]`; Rust `Option<Vec>` None `null` | Rust `Vec` `[]` = Go `[]` | go:std/encoding/json/v2/options.go |
 | Whole-number floats | `1` becomes `1.0` | `1.0` becomes `1` | serde_json vs json/v2 |
 | HTML characters in JSON | not escaped on both | same | `EscapeForHTML` false |
-| 422 body (`message` text, `errors` map, dotted keys) | same bytes except top-level key order | same | go:src/web/error.go `Error`; rust invalid_input.rs `fmt` |
+| 422 body (`message` text, `errors` map, dotted keys) | same bytes except the order: Go `errors`, `message`; Rust `message`, `errors` | same | go:src/web/error.go `Error`; rust invalid_input.rs `fmt` |
 | Validation message wording | same (Laravel catalog) | same | go:src/validation/messages.go `messages`+; rust messages.rs |
 | 500 body non-debug `{"message":"Server Error"}` | same | same | go:src/web/error.go `errorJSON`; rust errors/mod.rs `render` |
 | Debug error keys | `error`,`trace` become `error`,`file`,`line`,`causes` | reverse | same |
@@ -1612,6 +1615,7 @@ errors.render(|invalid: &InvalidSignature, _req, status| {
 | Rate-limit cache key | same (`rate_limit:` + hex sha256[:16]) | same | go:src/rate/rate.go `cacheKey`; rust rate_limit.rs `cache_key` |
 | Rate-limit bucket value | NOT readable: 500 in a shared cache, so use a new `CACHE_PREFIX` | same | run; go:src/rate/rate.go; rust rate_limit.rs |
 | Preflight (`OPTIONS`) answer | 204 becomes 200, and `access-control-max-age: 0` is added | reverse | run |
+| `Content-Type` of a text file served from a disk | `text/plain; charset=utf-8` becomes `text/plain` | reverse | run |
 | Rate-limit headers and "Too Many Attempts." | same | same | rate.go `Error`; rate_limit.rs `remaining` |
 | Signed URLs (`expires`, `signature`, HMAC-SHA256) | survive (same fixture verified) | survive | go:src/urls/signed_test.go `TestSignedURLsMatchLaravelClassic`; rust routing/signed.rs `LARAVEL` |
 | HTTP client User-Agent | `Laravel-Go` becomes `Laravel-Rust/<v>` | reverse | go:src/httpclient/client.go `Options`; rust client service.rs `ConfigureTransport` |
@@ -1648,7 +1652,7 @@ NOT FOUND in Go (present in Rust):
 
 # C. Data (database, queries, models, relationships, schema, migrations, factories, seeding, pagination, search, redis)
 
-Headline answer to "can the ported app run against the existing production database unchanged?": **yes on PostgreSQL and MySQL/MariaDB**, provided migration names are kept identical and the target is configured with the source's framework table names. **On SQLite, mostly yes, but timestamp text format differs**, so rows written by the two frameworks sort and compare differently (section 6). What the rows hold (sessions, two-factor, queue payloads) is in section D. Neither framework's framework-owned tables are compatible with a **PHP** Laravel database (timestamps instead of unix-int columns; section 5.3).
+Headline answer to "can the ported app run against the existing production database unchanged?": **yes on PostgreSQL and MySQL/MariaDB**, provided migration names are kept identical and the target is configured with the source's framework table names. **On SQLite, mostly yes, but timestamp text format differs**, so rows written by the two frameworks sort and compare differently (section 6.2). What the rows hold (sessions, two-factor, queue payloads) is in section D. Neither framework's framework-owned tables are compatible with a **PHP** Laravel database (timestamps instead of unix-int columns; section 9.3).
 
 ---
 
@@ -2131,7 +2135,7 @@ migrations (id increments, migration varchar, batch integer)
 
 **History adoption:** Go -> Rust and Rust -> Go both work if every already-run migration exists in the new app under the **exact same name** (Rust filename stem == Go `Name`). A renamed migration re-runs and fails on `CREATE TABLE` of an existing table. Check `migrate:status` against the copied database before the first deploy.
 
-Same applies to a PHP Laravel migrations table: column set matches PHP's `migrations(id, migration, batch)`, so a PHP history is adoptable as long as names match. PHP framework tables are a different matter (5.3 below).
+Same applies to a PHP Laravel migrations table: column set matches PHP's `migrations(id, migration, batch)`, so a PHP history is adoptable as long as names match. PHP framework tables are a different matter (9.3 below).
 
 Schema dumps: a dump made by one framework is a plain SQL file plus `migrations` rows; to reuse it, rename the file to the other framework's convention (`default-schema.sql` <-> `<connection>-schema.sql`).
 
@@ -3488,6 +3492,8 @@ DB assertions: Go `client.AssertDatabaseHas("posts", db.Values{...})`, `AssertDa
 | Header | `client.WithHeader(k, v)` (returns client) | `.header(k, v)` (per request) |
 | Bearer | `client.WithToken("t")` | `.token("t")` |
 | IP | `client.WithIP("203.0.113.7")` (default `192.0.2.1`) | `.with_ip([203,0,113,7])` (default `127.0.0.1`) |
+| Cookies between requests | kept, like a browser; `client.NewBrowser()` starts another visitor | every request starts empty: `.with_cookies_from(&response)` |
+| Redirects | followed; `AssertRedirect(path)` checks the first answer, later asserts the final page | not followed: `assert_redirect_to(path)`, or `.follow_redirects()` on the request |
 | Acting as | `client.ActingAs(&user).Get(..)` | `app.get(..).acting_as(&user).await` |
 | Auth asserts | `AssertAuthenticated()`, `AssertAuthenticatedAs(&u)`, `AssertGuest()` | `assert_authenticated()`, `assert_authenticated_as(&u)`, `assert_guest()` |
 | Named routes | `client.Route(...)`, `SignedRoute`, `TemporarySignedRoute` | `route!(posts::index)?` |
