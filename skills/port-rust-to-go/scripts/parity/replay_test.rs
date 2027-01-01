@@ -11,6 +11,7 @@
 //! Check the installed docs (testing.md) if any call below has moved.
 
 use laravel::Application;
+use laravel::config::database::Source;
 use laravel::testing::prelude::*;
 use serde_json::Value;
 
@@ -31,19 +32,37 @@ fn parity_app() -> Application {
     let mut env: Vec<(String, String)> = vec![
         ("APP_ENV".into(), "testing".into()),
         ("APP_DEBUG".into(), "false".into()),
+        // The test client sends APP_URL's host; replay.php sends `localhost`.
+        ("APP_URL".into(), "http://localhost".into()),
         ("APP_KEY".into(), std::env::var("PARITY_APP_KEY").unwrap_or_default()),
         ("DB_CONNECTION".into(), "sqlite".into()),
         ("DATABASE_URL".into(), format!("sqlite://{database}")),
+        // From .env, these would still send queries to the real database.
+        ("DB_WRITE_URL".into(), String::new()),
+        ("DB_READ_HOSTS".into(), String::new()),
         ("CACHE_STORE".into(), "memory".into()),
         ("SESSION_DRIVER".into(), "memory".into()),
         ("QUEUE_CONNECTION".into(), "sync".into()),
+        ("MAIL_MAILER".into(), "log".into()),
+        ("SMS_SENDER".into(), "log".into()),
+        ("BROADCAST_CONNECTION".into(), "discard".into()),
     ];
     for pair in std::env::var("PARITY_RUST_ENV").unwrap_or_default().split(',') {
         if let Some((key, value)) = pair.split_once('=') {
             env.push((key.trim().into(), value.into()));
         }
     }
-    app::configure().for_testing(env!("CARGO_MANIFEST_DIR")).with_envs(env).create()
+    let url = env.iter().rev().find(|(key, _)| key == "DATABASE_URL").unwrap().1.clone();
+    let app = app::configure().for_testing(env!("CARGO_MANIFEST_DIR")).with_envs(env).create();
+    if std::env::var("PARITY_DIR").is_ok() {
+        // Code in src/config/database.rs can choose another database than the variables do.
+        let databases = &app.config().database;
+        let copied = databases.connections.get(&databases.default).is_some_and(|used| {
+            matches!(&used.source, Source::Url(used) if *used == url) && used.write.is_none() && used.read.is_none()
+        });
+        assert!(copied, "the app's default database isn't only {url}: it has another source, or a write or read endpoint");
+    }
+    app
 }
 
 #[laravel::test(app = parity_app)]
@@ -70,14 +89,11 @@ async fn replay_requests(app: Application) {
     for request in requests {
         let method = request["m"].as_str().unwrap();
         let uri = substitute(request["u"].as_str().unwrap());
-        let mut pending = match method {
-            "GET" => app.get(&uri),
-            "POST" => app.post(&uri),
-            "PUT" => app.put(&uri),
-            "PATCH" => app.patch(&uri),
-            "DELETE" => app.delete(&uri),
-            other => panic!("unsupported method {other}"),
-        };
+        let mut pending = app.request(method.parse().unwrap(), &uri);
+        // First: it sets headers that the request may replace.
+        if let Some(body) = request.get("b") {
+            pending = pending.json(serde_json::from_str::<Value>(&substitute(&body.to_string())).unwrap());
+        }
         pending = pending.header("accept", "application/json");
         // "as" may be missing, null, a string or a number.
         let who = match request.get("as") {
@@ -93,9 +109,6 @@ async fn replay_requests(app: Application) {
             for (name, value) in headers {
                 pending = pending.header(&name.to_lowercase(), substitute(value.as_str().unwrap()));
             }
-        }
-        if let Some(body) = request.get("b").filter(|b| !b.is_null()) {
-            pending = pending.json(serde_json::from_str::<Value>(&substitute(&body.to_string())).unwrap());
         }
         let response = pending.await;
         out.push(json!({

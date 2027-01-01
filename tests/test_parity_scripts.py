@@ -140,6 +140,11 @@ class RoutesTest(ScriptTest):
         )
         self.assertIn("1 source routes, 1 port routes", output)
 
+    def test_middleware_names_drop_their_type_parameters(self):
+        source = {**route("/a"), "middleware": ["auth:api"]}
+        port = {**route("/a"), "middleware": ["laravel::auth::AuthenticateVia<app::http::guards::SanctumTokens>"]}
+        self.assertIn("port ['AuthenticateVia']", self.diff(0, [source], [port]))
+
     def test_unknown_argument_fails(self):
         self.diff(1, [route("/a")], [route("/a")], "--ignored", "x")
 

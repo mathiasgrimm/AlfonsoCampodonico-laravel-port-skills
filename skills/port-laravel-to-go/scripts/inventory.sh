@@ -147,8 +147,8 @@ case "$fw" in v[0-9]) echo; echo "- Laravel ${fw}: validation message wording pr
 
 section "Things that usually need a decision"
 for pat in "DB::raw" "DB::statement" "morphTo" "morphMany" "morphToMany" "SoftDeletes" "Bus::batch" "Bus::chain" \
-           "ShouldBroadcast" "Gate::define" "Cache::lock" "Storage::disk" "Http::" "Process::" "Pennant" "Scout" \
-           "Cashier" "laravel/mcp" "laravel/ai" "Sanctum" "Passport" "Socialite" "Horizon" "Telescope" "Nova" "Filament" "spatie/"; do
+           "ShouldBroadcast" "ShouldBeUnique" "RateLimiter::" "Crypt::encrypt(" "Route::fallback" "Gate::define" "Cache::lock" "Storage::disk" "Http::" "Process::" "Pennant" "Scout" \
+           "Cashier" "laravel/mcp" "laravel/ai" "Sanctum" "Fortify" "Passport" "Socialite" "Horizon" "Telescope" "Nova" "Filament" "spatie/"; do
   n=$(grep -rlF "$pat" app routes config database composer.json 2>/dev/null | wc -l | tr -d ' ')
   [ "$n" != "0" ] && echo "- \`$pat\` in $n file(s)"
 done

@@ -53,7 +53,7 @@ def methods(r):
 
 
 def short(name):
-    name = re.sub(r"\[.*\]$", "", str(name))
+    name = re.sub(r"\[.*\]$|<.*>$", "", str(name))  # Go and Rust type parameters
     if "\\" in name:  # PHP class name, maybe with ":params"
         name = name.split(":", 1)[0]
     return re.split(r"[./:\\]+", name)[-1]

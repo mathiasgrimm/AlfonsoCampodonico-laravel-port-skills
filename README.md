@@ -4,10 +4,12 @@ Skills for porting apps between Laravel PHP, [Laravel for Go](https://github.com
 
 | Skill | From | To |
 |---|---|---|
-| `port-laravel-to-rust` | Laravel PHP | Laravel for Rust |
-| `port-laravel-to-go` | Laravel PHP | Laravel for Go |
-| `port-go-to-rust` | Laravel for Go | Laravel for Rust |
-| `port-rust-to-go` | Laravel for Rust | Laravel for Go |
+| `port-laravel-to-rust` | Laravel PHP 13.50.0 | Laravel for Rust 0.7.0 |
+| `port-laravel-to-go` | Laravel PHP 13.50.0 | Laravel for Go 0.7.0 |
+| `port-go-to-rust` | Laravel for Go 0.1.0 | Laravel for Rust 0.1.4 |
+| `port-rust-to-go` | Laravel for Rust 0.1.4 | Laravel for Go 0.1.0 |
+
+The versions are the ones each skill was checked against. The two Go and Rust skills have not been checked against newer releases yet, so expect differences there: the installed docs win.
 
 They don't transliterate code. Each one keeps the app's behaviour and data (routes, status codes, JSON shapes, validation messages, schema, existing tokens) and lets the code take the target framework's shape.
 
