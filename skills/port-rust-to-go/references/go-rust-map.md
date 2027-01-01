@@ -304,7 +304,7 @@ func From(ctx context.Context) *Services {
 
 Rust (`rust:docs/container.md`):
 ```rust
-#[laravel::singleton]
+#[laravel::container::singleton]
 async fn stripe(config: Section<StripeConfig>) -> laravel::Result<Stripe> {
     Ok(Stripe::new(&config.key))
 }
@@ -998,7 +998,7 @@ web.WrapMiddleware(stdlibMiddleware)        // net/http adapter
 pub async fn ensure_role(user: User, request: Request, next: Next, role: Role)
     -> laravel::Result<Response> {
     laravel::abort_unless(user.role == role, 403)?;
-    next.run(request).await
+    Ok(next.run(request).await)
 }
 route.get("/x", h).middleware(ensure_role(Role::Admin));   // params after next, must be Clone
 layer(tower_layer)                                          // tower adapter
@@ -1247,7 +1247,7 @@ laravel::abort_with(503, "Down for maintenance");
 laravel::abort_unless(user.is_admin, 403)?;  laravel::abort_if(cond, 403)?;
 let x = maybe.or_abort(404)?;
 laravel::Error::new(409, e);  laravel::Error::msg("..");
-#[derive(thiserror::Error, Debug, Status)] #[status(409)] struct Taken;
+#[derive(thiserror::Error, Debug, Status)] #[error("taken")] #[status(409)] struct Taken;
 something().context("loading invoice")?;
 invalid!(email => "That email is banned.");
 ```
@@ -1310,21 +1310,21 @@ func (f *StorePost) Rules() validation.Rules {
         rule.Field(&f.Title, rule.Required, rule.Max(255), model.Unique[models.Post]("title")),
         rule.Field(&f.Body, rule.Max(5000)).Label("post body"))
 }
-func (StorePost) Authorize(r *web.Request) error { return auth.Allow(user != nil) } // optional
+func (StorePost) Authorize(r *web.Request) error { return auth.Authenticated(r) } // optional
 in, err := r.Validate[StorePost]()              // r.ValidateIn[StorePost]("login") for a bag
 ```
 
 ```rust
 #[laravel::input]
-#[validate(authorize(PostPolicy::create))]       // REQUIRED: anyone | authenticated | authorize(..)
+#[validate(authorize(PostPolicy::create), rules = Self::rules)]  // REQUIRED: anyone | authenticated | authorize(..)
 pub struct StorePost {
     #[validate(required, max_length(255), unique(Post::title))] title: String,
     #[validate(max_length(5000), label = "post body")] body: Option<String>,
 }
 pub async fn store(Valid(input): Valid<StorePost>) -> ..
 // or: request.validate::<StorePost>().await? with ValidationError::Invalid / ::Failed
-impl ValidatesRequest for StorePost {
-    async fn authorize(request: &Request) -> laravel::Result<bool> { .. }
+// rules that need the request; leave `rules = ..` out when there are none
+impl StorePost {
     async fn rules(&self, request: &Request, rules: Rules) -> laravel::Result<Rules> {
         Ok(rules.field("title", [Rule::max_length(100)]))   // ADDS to the field rules
     }
@@ -1455,12 +1455,12 @@ httpclient.JSON(v).Post(ctx, url); httpclient.Form(url.Values{..}).Post(ctx, url
 httpclient.Attach("file", httpclient.AttachFile(path).As("a.pdf").WithMime("application/pdf"))
 httpclient.BaseURL("https://api.github.com").URLParameters("owner", "laravel")
 httpclient.RetryWhen(func(err error, attempt int) bool {..}).TotalTimeout(d).EnsureSuccessful()
-httpclient.Stream(ctx, method, url); httpclient.Events(body)
+httpclient.Stream(ctx, method, url); httpclient.Events(res.Body)
 ```
 
 ```rust
 let res = client::get(url).token(tok).accept_json().timeout(5.seconds())
-    .retry(3, Backoff::exponential(100.millis())).await?;
+    .retry(3, Backoff::exponential(100.milliseconds())).await?;
 let user: User = client::get(url).await?.json::<User>()?;
 client::post(url).json(&v).await?; client::post(url).form([("a","b")]).await?;
 client::post(url).attach("file", Attachment::from_path(p).named("a.pdf").mime("application/pdf"))
@@ -1816,12 +1816,13 @@ func (Post) TableName() string { return "blog_posts" } // optional
 ```rust
 #[model(table = "blog_posts")]
 pub struct Post {
-    #[key] pub id: i64,
+    #[key] pub id: u64,
     pub title: String,
     #[column("is_admin")] pub admin: bool,
     #[serde(skip)] pub secret: Encrypted<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+    pub user_id: u64,
     #[belongs_to] pub user: BelongsTo<User>,
     #[has_many] pub comments: HasMany<Comment>,
 }
@@ -1942,7 +1943,7 @@ let posts = Post::query()
     .order_by(Post::comments.count().desc())
     .get().await?;
 let tags = post.tags().query().order_by(Tag::name).get().await?;
-let users = User::query().has_where(User::posts, |q| q.filter(..)).get().await?;
+let users = User::query().has_where(User::posts, Post::votes.gt(10)).get().await?;
 ```
 
 | Behaviour | Go | Rust |
@@ -2092,8 +2093,10 @@ var All = []db.Migration{
 // database/migrations/2026_01_01_000000_create_posts_table.rs
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> { ... }
 // non-transactional: take &Connection instead
-// bootstrap:
-.with_migrations(laravel::db::migrations!("database/migrations"))
+// src/app.rs, at module level:
+laravel::db::migrations!(fn migrations = "database/migrations");
+// in configure():
+.with_migrations(migrations())
 .with_schema(laravel::db::schema!("database/schema"))
 // build.rs: println!("cargo::rerun-if-changed=database/migrations");
 ```
@@ -3221,7 +3224,7 @@ The two doc trees are near-identical in structure: same `docs/documentation.md` 
 
 ### 1.1 Protocol version and frontend packages
 
-Both target Inertia **v3**: both `inertia.md` link `https://inertiajs.com/docs/v3`; both skeleton `package.json` pin `@inertiajs/react ^3.8.0` and `@inertiajs/vite ^3.8.0`, React 19, Tailwind 4, `laravel-vite-plugin ^3.2.0`, Vite+ (`vp dev`/`vp build`, `vite-plus 1.8.0`).
+Both target Inertia **v3**: both `inertia.md` link `https://inertiajs.com/docs/v3`; the skeletons' `package.json` pin `@inertiajs/react` and `@inertiajs/vite` `^3.8.0` (Go) and `^3.11.0` (Rust), React 19, Tailwind 4, `laravel-vite-plugin ^3.2.0`, Vite+ (`vp dev`/`vp build`, `vite-plus 1.8.0`).
 Evidence: `go:app/package.json`, `rust:appP/package.json`, `go:docs/inertia.md` #introduction, `rust:docs/inertia.md` (Introduction NOTE).
 
 Wire headers are the same set on both sides: `X-Inertia`, `X-Inertia-Version`, `X-Inertia-Location`, `X-Inertia-Redirect`, `X-Inertia-Partial-Component`, `X-Inertia-Partial-Data`, `X-Inertia-Partial-Except`, `X-Inertia-Reset`, `X-Inertia-Error-Bag`, `X-Inertia-Infinite-Scroll-Merge-Intent`, `X-Inertia-Except-Once-Props` (+ `Purpose` in Rust). Both add `Vary: X-Inertia` and convert 302->303 after PUT/PATCH/DELETE.
@@ -3275,7 +3278,7 @@ Prop helpers:
 | `inertia.Merge(v).Prepend().MatchOn("id").AppendAt("data")`, `inertia.DeepMerge(v)` | `inertia::merge(v)` + `.prepend()`, `.match_on()`, `.append_at()`, `.prepend_at()` (`props/prop.rs` `prepend`, `append_at`), `inertia::deep_merge(v)` |
 | `inertia.Once(v).Until(time.Time)` | `inertia::once(..).until(7.days()).fresh_if(cond)` |
 | `inertia.Scroll(fn)` | `inertia::scroll(paginator)`, `inertia::scroll_with(async \|\| ..)` |
-| `inertia.Live(...)`/`LiveOn` | `inertia::live(value, listeners)` |
+| `inertia.Live(value, events...)` | `inertia::live(value, listeners)` |
 | (n/a) | `inertia::null()`, `.when(cond, \|p\| ..)` |
 
 Prop functions: Go `func(context.Context) (T, error)` (a query's `.Get` fits); Rust async closures returning a value or `laravel::Result`.
@@ -3337,7 +3340,7 @@ Evidence: `go:app/resources/views/app.html`, `rust:appP/resources/views/app.html
 | Validation -> `errors` | `r.Validate` + `web.Fail(err)`; manual `web.Invalid("name", "msg")` | `Valid<T>` / `request.validate::<T>().await?`; manual `invalid!(name => "msg")` |
 | External redirect | `inertia.Location(url)` (returns `*web.Response`) | `inertia::location(url)` (returns `laravel::Result<HttpResponse>`) |
 | Custom error page | error type with `Respond(r) *web.Response` returning `inertia.Render(...).WithStatus(402)` | `with_errors(...).status::<E>(402).render(\|e, request, status\| request.inertia()?.render(...))` |
-| 419 -> back | `Errors: web.Errors{Respond: finishError}` | `errors.respond(\|response, _e, request\| ...)` |
+| Expired form (403 `token-mismatch`) -> back | `Errors: web.Errors{Respond: finishError}` | `errors.respond(\|response, _e, request\| ...)` |
 | History encryption | `EncryptHistory: true` / `inertia.EncryptHistory(r)` / `inertia.ClearHistory(r)` | `config.encrypt_history(true)` / `.encrypt_history(true)` on render / `inertia::clear_history()?` |
 | SSR | `INERTIA_SSR=true`, `INERTIA_SSR_URL` (default `http://127.0.0.1:13714`, `go:src/config/config.go` `FromEnv`) | `INERTIA_SSR=true` only (`laravel-rust-core/src/config/inertia.rs`); gateway hard-defaults to `http://127.0.0.1:13714` (`inertia-laravel-rust/src/ssr.rs` `new`) |
 | SSR build/run | `npm run build:ssr`, `node bootstrap/ssr/app.js` | same |
@@ -3421,7 +3424,7 @@ Head testing: Go `AssertTitle`, `AssertMeta`, `AssertMetaMissing`, `AssertLink`,
 - **differs**: template syntax is not portable: Go `{{.Field}}`, `{{range}}`, `{{block}}` vs Jinja `{{ field }}`, `{% for %}`, `{% extends %}`. Every `.html` view must be rewritten.
 - **differs**: Go embeds views in the binary (prod), Rust reads from disk at runtime (rust:docs/views.md #reloading-views).
 - **Go only**: `viteAsset` helper (go:docs/vite.md "In views"); NOT FOUND in Rust templates (rust:crate/laravel-rust-http/src/view/jinja.rs registers only `vite`, `vite_react_refresh`).
-- **Go only**: dedicated `vite.md` doc (CSP, SRI, env vars, "Vite in tests"); Rust covers Vite inside `templates.md` "Assets with Vite" (+ `laravel-vite-rust-0.1.1` crate).
+- **Go only**: dedicated `vite.md` doc (CSP, SRI, env vars, "Vite in tests"); Rust covers Vite inside `templates.md` "Assets with Vite" (+ the `laravel-vite-rust` crate).
 - **Go only**: `AssertMetaMissing`, `AssertLinkMissing` named variants; Rust uses generic `missing(key)`.
 - **Rust only**: `csp_nonce()` / `view::use_csp_nonce` documented in templates (rust:docs/templates.md #content-security-policy-nonces); Go covers CSP in go:docs/vite.md "Content Security Policy".
 - **differs**: Go view tests have `AssertRenders(view, data)` (go:docs/views.md #testing-views); NOT FOUND in Rust views.md.
@@ -3470,7 +3473,7 @@ Same model on both: numbered per-runner copies of the test DB (`laravel_test_1`,
 - Go: copy per **test package**; SQLite -> fresh in-memory DB per client (`go:docs/testing.md` "Refreshing the database").
 - Rust: copy per **test**; rebuild triggered by app code change only, not test changes (`touch src/app.rs && cargo test`) (`rust:docs/testing.md` #refreshing-the-database). SQLite in-memory: NOT FOUND in Rust testing.md.
 
-Seeding: Go `client.Seed("posts")`, `laraveltest.SeedOnce("roles")`; Rust `app.seed(seeders::posts).await`, builder `.seed_once(crate::seeders::roles)`, builder `.seed(..)`. Factories: Go `client.Create(factories.User)`, `client.CreateMany(3, factories.Post.For("user", user))`; Rust `User::factory().create().await?`, `create!(User { .. }).await?`.
+Seeding: Go `client.Seed("posts")`, `laraveltest.SeedOnce("roles")`; Rust `app.seed(seeders::posts).await`, builder `.seed_once(crate::seeders::roles)`, builder `.seed(..)`. Factories: Go `client.Create(factories.User)`, `client.CreateMany(3, factories.Post.For(user))`; Rust `User::factory().create().await?`, `create!(User { .. }).await?`.
 DB assertions: Go `client.AssertDatabaseHas("posts", db.Values{...})`, `AssertDatabaseMissing/Count/Empty`, `AssertModelExists/Missing`, `client.OnConnection("reporting")`; Rust `app.assert_database_has("posts", json!({...})).await`, `..._missing/_count/_empty`, `assert_model_exists/_missing`, `.connection("reporting")`.
 
 ### 3.3 Requests, auth, bearer tokens
@@ -3481,7 +3484,7 @@ DB assertions: Go `client.AssertDatabaseHas("posts", db.Values{...})`, `AssertDa
 | Form | `client.Post("/x", url.Values{...})` | `app.post("/x").form([("k","v")]).await` |
 | JSON | `client.PostJSON("/api/x", body)`, `GetJSON`, `PutJSON`, `PatchJSON`, `DeleteJSON` | `app.post("/api/x").json(json!({..})).await` |
 | Raw body | `client.PostBody(path, ct, bytes)` | `.header("content-type", ..).body(..)` |
-| Upload | `client.Upload(path, fields, webtest.FakeFile(...))` | `.attach("avatar", Attachment::from_path(..))` |
+| Upload | `client.Upload(path, fields, webtest.FakeFile(field, name, kb))` | `.attach("avatar", Attachment::from_path(..))` |
 | Header | `client.WithHeader(k, v)` (returns client) | `.header(k, v)` (per request) |
 | Bearer | `client.WithToken("t")` | `.token("t")` |
 | IP | `client.WithIP("203.0.113.7")` (default `192.0.2.1`) | `.with_ip([203,0,113,7])` (default `127.0.0.1`) |
@@ -3529,7 +3532,7 @@ Go: `fake := <pkg>test.New(client)`, one per kind per client, asserts are generi
 | Social login | `client.FakeSocial(...)` | `social::fake().with(..)` | |
 | Service swap | mutate `services.From(client.Context()).Billing = fake` | `app.swap(Stripe::fake())` / `app.swap_as` (container) | |
 
-Evidence: Go `go:src/<pkg>test/*.go` (`^func (f *Fake) Assert*`), `go:docs/testing.md` "Fakes"; Rust `rust:crate/laravel-rust-{events,queue,notifications,client,schedule,workflow,http,feature}-0.1.4/src/**/fake.rs` (`pub fn assert_*`), `rust:docs/testing.md` #fakes, #swapping-services.
+Evidence: Go `go:src/<pkg>test/*.go` (`^func (f *Fake) Assert*`), `go:docs/testing.md` "Fakes"; Rust `rust:crate/laravel-rust-{events,queue,notifications,client,schedule,workflow,http,feature}/src/**/fake.rs` (`pub fn assert_*`), `rust:docs/testing.md` #fakes, #swapping-services.
 
 ### 3.6 Time
 
@@ -3598,6 +3601,21 @@ let id: Uuid = laravel::str::uuid7(); // typed
 
 ---
 
+## 5. Translations
+
+| | Go | Rust |
+|---|---|---|
+| files | `lang/es.json`, English text as the key, plural objects, `=0` | the same files, unchanged |
+| shipping | embedded: `lang/lang.go` with `//go:embed *.json`, `Translations: lang.Files` in the options | read from `lang/` at run time: deploy the folder with the binary |
+| default | `APP_LOCALE`, `APP_FALLBACK_LOCALE` | same |
+| text | `lang.Get(ctx, "Welcome back, :name!", "name", u.Name)` | `lang::get!("Welcome back, :name!", name = u.name)` |
+| count | `lang.Choice(ctx, n, ":count comment", ":count comments")` | `lang::choice!(n, ":count comment", ":count comments")` |
+| per request | `r.WithContext(lang.WithLocale(r, r.PreferredLocale()))` in a middleware | `lang::set_locale(..)` with `request.preferred_locale()` |
+
+Trap: Go carries the locale on `ctx`, so a helper without the request's `ctx` answers in the default language. Validation messages are translated through the same files on both, so include them in the replay.
+
+---
+
 ## Cheat-sheet rows
 
 | Go construct | Rust construct |
@@ -3641,7 +3659,7 @@ let id: Uuid = laravel::str::uuid7(); // typed
 
 | item | Go->Rust | Rust->Go | evidence |
 |---|---|---|---|
-| Inertia client version (v3, `@inertiajs/react ^3.8.0`) | same | same | go:app/package.json, rust:appP/package.json |
+| Inertia client version (v3) | same | same | go:app/package.json, rust:appP/package.json |
 | `resources/js/pages/**` location and lookup | reusable unchanged | reusable unchanged | go:docs/inertia.md #rendering-pages, rust:docs/inertia.md #rendering-pages |
 | `resources/js/app.tsx` (`createInertiaApp({ serverHead: true })`) | reusable (Rust adds optional `laravel:restarted` reload hook) | reusable (drop hook or keep; harmless) | go:app/resources/js/app.tsx, rust:appP/resources/js/app.tsx |
 | `vite.config.ts` (laravel + inertia + react + tailwind plugins) | reusable; Rust adds `target/**` ignores, `refresh: ['resources/views/**']` | reusable; Go lists `resources/css/app.css` as extra input | go:app/vite.config.ts, rust:appP/vite.config.ts |
