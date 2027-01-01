@@ -36,6 +36,9 @@ fn parity_app() -> Application {
         ("APP_KEY".into(), std::env::var("PARITY_APP_KEY").unwrap_or_default()),
         ("DB_CONNECTION".into(), "sqlite".into()),
         ("DATABASE_URL".into(), format!("sqlite://{database}")),
+        // From .env, these would still send queries to the real database.
+        ("DB_WRITE_URL".into(), String::new()),
+        ("DB_READ_HOSTS".into(), String::new()),
         ("CACHE_STORE".into(), "memory".into()),
         ("SESSION_DRIVER".into(), "memory".into()),
         ("QUEUE_CONNECTION".into(), "sync".into()),
@@ -72,14 +75,7 @@ async fn replay_requests(app: Application) {
     for request in requests {
         let method = request["m"].as_str().unwrap();
         let uri = substitute(request["u"].as_str().unwrap());
-        let mut pending = match method {
-            "GET" => app.get(&uri),
-            "POST" => app.post(&uri),
-            "PUT" => app.put(&uri),
-            "PATCH" => app.patch(&uri),
-            "DELETE" => app.delete(&uri),
-            other => panic!("unsupported method {other}"),
-        };
+        let mut pending = app.request(method.parse().unwrap(), &uri);
         pending = pending.header("accept", "application/json");
         // "as" may be missing, null, a string or a number.
         let who = match request.get("as") {
@@ -96,7 +92,7 @@ async fn replay_requests(app: Application) {
                 pending = pending.header(&name.to_lowercase(), substitute(value.as_str().unwrap()));
             }
         }
-        if let Some(body) = request.get("b").filter(|b| !b.is_null()) {
+        if let Some(body) = request.get("b") {
             pending = pending.json(serde_json::from_str::<Value>(&substitute(&body.to_string())).unwrap());
         }
         let response = pending.await;
