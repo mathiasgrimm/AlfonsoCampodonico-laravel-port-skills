@@ -141,6 +141,26 @@ class RoutesTest(ScriptTest):
         code, output = self.diff([route("/files/{*fallback}")], [route("/files/{fallback}")])
         self.assertEqual(code, 1, output)
 
+    def test_only_get_routes_are_read_as_go_fallbacks(self):
+        go = [route("/files/{fallback...}", ["POST"])]
+        for uri, expected in (("/files/{*fallback}", 0), ("/files/{fallback}", 1)):
+            with self.subTest(uri=uri):
+                code, output = self.diff(go, [route(uri, ["POST"])])
+                self.assertEqual(code, expected, output)
+
+    def test_php_any_is_not_seven_listed_verbs(self):
+        verbs = "GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS"
+        code, output = self.diff([php_route("hook", verbs + "|QUERY")], [route("/hook", verbs.split("|"))])
+        self.assertEqual(code, 1, output)
+
+    def test_query_verb_is_noted_for_rust_only(self):
+        verbs = "GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS"
+        for method, port, noted in ((verbs + "|QUERY", ["ANY"], True), (verbs, ["ANY"], False), (verbs + "|QUERY", [], False)):
+            with self.subTest(php=method, port=port):
+                code, output = self.diff([php_route("hook", method)], [route("/hook", port)])
+                self.assertEqual(code, 0, output)
+                self.assertEqual("NOTE ANY /hook" in output, noted, output)
+
     def test_php_fallback_and_any_match_go_and_rust(self):
         verbs = "GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS"
         for any_php in (verbs, verbs + "|QUERY"):
@@ -200,14 +220,18 @@ app = open("app.txt", newline="").read()
 for word, code, output in (
     ("allow = all", 1, "--- FAIL: TestPolicy (0.00s)\nFAIL\tapp/a\t0.006s"),
     ("limit = 99", 101, "posts::limit --- FAILED\ntest result: FAILED. 0 passed; 1 failed"),
-    ("go panic", 1, "panic: boom\nFAIL\tapp/a\t0.006s\nFAIL"),
-    ("go json panic", 1, '{"Action":"output","Package":"a","Output":"FAIL\\ta\\t0.006s\\n"}'),
+    ("go exit", 1, "FAIL\tapp/a\t0.006s\nFAIL"),
+    ("go json exit", 1, '{"Action":"output","Package":"a","Output":"FAIL\\ta\\t0.006s\\n"}'),
+    ("go timeout", 1, "panic: test timed out after 1s\nFAIL\tapp/a\t1.010s\nFAIL"),
     ("cargo no name", 101, "test result: FAILED. 0 passed; 1 failed"),
     ("cargo build", 101, "error: could not compile `app` (lib) due to 1 previous error"),
     ("colour build", 101, "\x1b[1m\x1b[91merror\x1b[0m: could not compile `app` (lib) due to 1 previous error"),
     ("go build", 1, "--- FAIL: TestV (0.00s)\nFAIL\tapp/a\t0.006s\nFAIL\tapp/b [build failed]\nFAIL"),
     ("go setup", 1, "--- FAIL: TestV (0.00s)\nFAIL\tapp/b [setup failed]\nFAIL"),
     ("go json build", 1, '"--- FAIL: TestV"\n{"Action":"output","Output":"FAIL\\tb [build failed]\\n"}'),
+    ("doctest build", 101, "src/lib.rs - two (line 1) --- FAILED\nerror[E0308]: mismatched types\n"
+        "Couldn't compile the test.\ntest result: FAILED. 0 passed; 1 failed"),
+    ("about doctests", 101, "a::b --- FAILED\nerror[E0308]: got: Couldn't compile the test.\ntest result: FAILED."),
     ("about builds", 1, "--- FAIL: TestCompiler (0.00s)\n    x_test.go:3: got [build failed], could not compile"),
     ("crash", 2, "out of disk space"),
 ):
@@ -215,7 +239,9 @@ for word, code, output in (
         print(output)
         sys.exit(code)
 if "hang" in app:
-    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"], start_new_session="detach" in app
+    )
     open("started", "w").write(str(child.pid))
     time.sleep(60)
 """
@@ -255,10 +281,11 @@ class MutateTest(ScriptTest):
         self.assertIn("KILLED TestPolicy", output)
 
     def test_failure_without_a_test_name_is_killed(self):
-        for new in ("go panic", "go json panic", "cargo no name"):
-            self.assert_verdict(new, "KILLED (exit", 0)
+        self.assert_verdict("cargo no name", "KILLED (exit", 0)
 
     def test_failure_without_a_failed_test_is_unclear(self):
+        for new in ("go exit", "go json exit", "go timeout"):
+            self.assert_verdict(new, "UNCLEAR (exit 1", 1)
         output = self.assert_verdict("crash", "UNCLEAR (exit 2", 1)
         self.assertIn("out of disk space", output)
 
@@ -266,11 +293,12 @@ class MutateTest(ScriptTest):
         self.assert_verdict("unused = 2", "SURVIVED", 1)
 
     def test_build_failure_fails_even_when_a_test_failed_too(self):
-        for new in ("cargo build", "colour build", "go build", "go setup", "go json build"):
+        for new in ("cargo build", "colour build", "go build", "go setup", "go json build", "doctest build"):
             self.assert_verdict(new, "NO-BUILD", 1)
 
     def test_test_message_about_builds_is_not_a_build_failure(self):
         self.assert_verdict("about builds", "KILLED TestCompiler", 0)
+        self.assert_verdict("about doctests", "KILLED a::b", 0)
 
     def test_cargo_quiet_failures_are_named(self):
         code, output = self.mutate(("limit = 10", "limit = 99"))
@@ -314,36 +342,93 @@ class MutateTest(ScriptTest):
         code, output = self.mutate(("allow = owner\r\n", "allow = all\r\n"), app=APP.replace("\n", "\r\n"))
         self.assertEqual(code, 0, output)
 
+    def start(self, signum=signal.SIGTERM):
+        """Run mutate.py in the background, for the tests that stop it."""
+        run = subprocess.Popen(
+            [sys.executable, "-I", str(PARITY / "mutate.py"), "mutants.json", "--", sys.executable, "suite.py"],
+            cwd=self.dir, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+            # A background shell job ignores SIGINT, and the script respects that.
+            preexec_fn=lambda: signal.signal(signum, signal.SIG_DFL),
+        )
+        self.addCleanup(run.stderr.close)
+        self.addCleanup(run.wait)
+        self.addCleanup(run.kill)
+        return run
+
+    def wait_for(self, condition):
+        deadline = time.monotonic() + 10
+        while not condition():
+            self.assertLess(time.monotonic(), deadline, "timed out")
+            time.sleep(0.01)
+
+    def started_child(self):
+        started = self.dir / "started"
+        self.wait_for(lambda: started.exists() and started.read_text())
+        child = int(started.read_text())
+        started.unlink()
+        self.addCleanup(lambda: is_running(child) and os.kill(child, signal.SIGKILL))
+        return child
+
     def test_signals_stop_the_tests_and_restore_the_file(self):
         for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             with self.subTest(signal=signum.name):
                 self.prepare([("unused = 1", "hang")])
-                started = self.dir / "started"
-                started.unlink(missing_ok=True)
-                run = subprocess.Popen(
-                    [sys.executable, "-I", str(PARITY / "mutate.py"), "mutants.json", "--", sys.executable, "suite.py"],
-                    cwd=self.dir, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
-                    # A background shell job ignores SIGINT, and the script respects that.
-                    preexec_fn=lambda: signal.signal(signum, signal.SIG_DFL),
-                )
-                deadline = time.monotonic() + 20
-                while not (started.exists() and started.read_text()) and time.monotonic() < deadline:
-                    time.sleep(0.02)
-                child = int(started.read_text())
-                try:
-                    while run.poll() is None and time.monotonic() < deadline:
-                        run.send_signal(signum)  # again and again, also during the restore
-                        time.sleep(0.001)
-                    errors = run.communicate(timeout=5)[1]
-                    # The negative code: one more signal arrived while Python was already exiting.
-                    self.assertIn(run.returncode, (128 + signum, -signum), errors)
-                    self.assertIn(f"stopped by {signum.name}", errors)
-                    self.assert_restored()
-                    self.assertFalse(is_running(child), "the test command is still running")
-                finally:
-                    run.kill()
-                    if is_running(child):
-                        os.kill(child, signal.SIGKILL)
+                run = self.start(signum)
+                child = self.started_child()
+                while run.poll() is None:
+                    run.send_signal(signum)  # again and again, also during the restore
+                    time.sleep(0.001)
+                errors = run.stderr.read()
+                # The negative code: one more signal arrived while Python was already exiting.
+                self.assertIn(run.returncode, (128 + signum, -signum), errors)
+                self.assertIn(f"stopped by {signum.name}", errors)
+                self.assert_restored()
+                self.assertFalse(is_running(child), "the test command is still running")
+
+    def test_stop_during_the_first_run(self):
+        app = APP + "hang\n"
+        self.prepare([("unused = 1", "unused = 2")], app)
+        run = self.start()
+        child = self.started_child()
+        run.terminate()
+        self.assertEqual(run.wait(10), 128 + signal.SIGTERM)
+        self.assert_restored(app)
+        self.assertFalse(is_running(child), "the test command is still running")
+
+    def test_stop_between_mutants(self):
+        # Reading a pipe holds the script in the loop, outside a test run. Its text is not
+        # found, so that mutant is skipped and the next one, or the end, comes right after.
+        fifo = {"file": "fifo", "old": "absent", "new": "x"}
+        os.mkfifo(self.dir / "fifo")
+        for rest in ([{"file": "app.txt", "old": "unused = 1", "new": "unused = 2"}], []):
+            with self.subTest(mutants_left=len(rest)):
+                self.prepare([])
+                self.write("mutants.json", [fifo, *rest])
+                before = (self.dir / "app.txt").stat().st_mtime_ns
+                run = self.start()
+                writer = []
+
+                def reader_is_waiting():
+                    try:
+                        writer.append(os.open(self.dir / "fifo", os.O_WRONLY | os.O_NONBLOCK))
+                    except OSError:
+                        return False
+                    return True
+
+                self.wait_for(reader_is_waiting)
+                run.terminate()
+                time.sleep(0.2)  # let the signal arrive before the read ends
+                os.close(writer[0])
+                self.assertEqual(run.wait(10), 128 + signal.SIGTERM)
+                self.assertEqual((self.dir / "app.txt").stat().st_mtime_ns, before, "one more mutant was written")
+
+    def test_stop_with_a_detached_helper_holding_the_output(self):
+        self.prepare([("unused = 1", "detach hang")])
+        run = self.start()
+        self.started_child()
+        run.terminate()
+        self.assertEqual(run.wait(10), 128 + signal.SIGTERM)
+        self.assert_restored()
 
 
 if __name__ == "__main__":

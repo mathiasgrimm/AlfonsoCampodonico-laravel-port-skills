@@ -35,12 +35,13 @@ class InventoryTest(unittest.TestCase):
     def test_require_block_is_read(self):
         output = self.inventory(
             SCRIPT,
-            "module app\n\nrequire (\n\tgo.laravel.com v0.7.0\n\texample.com/a v1.0.0\n"
+            "module app\n\nrequire (\n\tgo.laravel.com v0.7.0\n\n\t// pinned\n\texample.com/a v1.0.0\n"
             "\texample.com/b v1.0.0 // indirect\n)\n",
         )
         self.assertIn("go.laravel.com v0.7.0", output)
         self.assertIn("- example.com/a v1.0.0", output)
         self.assertNotIn("example.com/b", output)
+        self.assertNotRegex(output, r"(?m)^- (//.*| *)$")
 
     def test_single_line_requires_are_read(self):
         output = self.inventory(
