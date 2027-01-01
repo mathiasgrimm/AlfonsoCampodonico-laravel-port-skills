@@ -26,6 +26,7 @@ return new class {
 
     public function make() { return $this; }
     public function instance() {}
+    public function afterBootstrapping() {}
     public function bootstrap() { fwrite(STDERR, 'booted'); }
     public function connection() { return $this; }
     public function getConfig($key) { return $key === 'database' ? '/copy.sqlite' : null; }

@@ -46,15 +46,18 @@ error_reporting(E_ALL & ~E_DEPRECATED);
 function bootOnCopy($app, $request, array $env)
 {
     $app->instance('request', $request);
+    // Before the providers, which can already write. Later, getConfig() shows only the write side.
+    $app->afterBootstrapping(Illuminate\Foundation\Bootstrap\LoadConfiguration::class, function ($app) {
+        $database = $app['config']['database'];
+        $default = Illuminate\Support\Arr::get($database['connections'], $database['default']);
+        if (isset($default['read']) || isset($default['write'])) {
+            fwrite(STDERR, "The app's database connection has a read or write block: remove it from config/database.php in a copy of the app.\n");
+            exit(1);
+        }
+    });
     $kernel = $app->make(Illuminate\Contracts\Http\Kernel::class);
     $kernel->bootstrap();
     $db = $app->make('db')->connection();
-    // getConfig() shows only the write side of a split connection.
-    $config = $app->make('config')->get('database.connections.' . $db->getConfig('name'));
-    if (isset($config['read']) || isset($config['write'])) {
-        fwrite(STDERR, "The app's database connection has a read or write block: remove it from config/database.php in a copy of the app.\n");
-        exit(1);
-    }
     foreach (['database' => 'DB_DATABASE', 'host' => 'DB_HOST', 'port' => 'DB_PORT', 'unix_socket' => 'DB_SOCKET'] as $key => $name) {
         $used = implode(',', (array) ($db->getConfig("connect_via_$key") ?? $db->getConfig($key)));
         $wanted = $env[$name] ?? '';
