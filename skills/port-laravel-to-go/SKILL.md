@@ -282,13 +282,16 @@ Each step should build (`go build ./...`, `go vet ./...`) before the next one st
      POST, PUT, PATCH and DELETE requests to web routes: the Go test client sends it by
      itself, and without it PHP answers 419.
   3. Run `php -d display_errors=stderr scripts/parity/replay.php <php-app> requests.json tokens.json > php.json`.
-     Use `PARITY_ENV` for the PHP app's database and drivers (`DB_DATABASE`, the copy, is
-     required), and `PARITY_AUTH_SCHEME` for the token prefix.
+     Use `PARITY_ENV` for the PHP app's database and drivers (the copy's `DB_DATABASE` is
+     required, and on a server its `DB_HOST` and `DB_PORT`), and `PARITY_AUTH_SCHEME` for
+     the token prefix.
   4. Copy `scripts/parity/replay_test.go` to `tests/parity/replay_test.go` unchanged and
      run `PARITY_DIR=... PARITY_APP_KEY=... PARITY_GO_ENV="DB_TIME_PRECISION=0,..." go test ./tests/parity -run Replay -count=1`.
      It writes `go.json`. It redirects only the default database: point any other
-     connection that the app's code configures at a copy first, in PHP too. File disks and
-     calls to other services aren't redirected either: fake them or leave those requests out.
+     connection that the app's code configures at a copy first, in PHP too. That includes
+     databases it switches to while it handles a request (tenancy middleware), which neither
+     script can see. File disks and calls to other services aren't redirected either: fake
+     them or leave those requests out.
   5. Run `python3 -I scripts/parity/compare.py php.json go.json --mask ...` and fix every
      `STATUS`/`TYPE`/`BODY`/`BYTES-ONLY` line until it reports 0.
 
@@ -379,10 +382,13 @@ With the same `APP_KEY`:
   - Queue payloads: drain the PHP queues before switching workers. A Go worker sends a
     PHP job straight to the failed jobs, which is one more reason for separate tables.
   - Remember-me cookies and password-reset tokens.
-  - Argon2 hashes can't be read, and the login fails before any rehash. Check them with
-    a Go Argon2 library in the login handler and store a bcrypt hash, or make those users
-    reset their password. Either way PHP's Argon2 driver throws on the new bcrypt hash, so
-    set `HASH_VERIFY=false` in PHP for as long as you may go back to it.
+  - Argon2 hashes can't be read, and the login fails before any rehash. Set
+    `HASH_DRIVER=bcrypt` and `HASH_VERIFY=false` in PHP some time before the cutover: PHP
+    then reads both kinds and turns Argon2 into bcrypt at each login. Keep both settings
+    while you may go back to PHP, or it throws on bcrypt hashes or writes Argon2 again.
+    This changes the live PHP app, so ask the user. Whoever hasn't logged in by then
+    resets their password, or you check the old hash with a Go Argon2 library in the login
+    handler and store a bcrypt one.
 - **Polymorphic rows:** Go stores the Go type name. Give each morph type a
   `MorphName()` returning PHP's stored value (the class name, or the alias from the
   morph map) to read existing rows.
