@@ -52,18 +52,15 @@ fn parity_app() -> Application {
             env.push((key.trim().into(), value.into()));
         }
     }
-    let value = |key: &str| env.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.clone()).unwrap_or_default();
-    let (url, write, read) = (value("DATABASE_URL"), value("DB_WRITE_URL"), value("DB_READ_HOSTS"));
+    let url = env.iter().rev().find(|(key, _)| key == "DATABASE_URL").unwrap().1.clone();
     let app = app::configure().for_testing(env!("CARGO_MANIFEST_DIR")).with_envs(env).create();
     if std::env::var("PARITY_DIR").is_ok() {
         // Code in src/config/database.rs can choose another database than the variables do.
         let databases = &app.config().database;
         let copied = databases.connections.get(&databases.default).is_some_and(|used| {
-            matches!(&used.source, Source::Url(used) if *used == url)
-                && used.write.is_some() != write.is_empty()
-                && used.read.is_some() != read.is_empty()
+            matches!(&used.source, Source::Url(used) if *used == url) && used.write.is_none() && used.read.is_none()
         });
-        assert!(copied, "the app's default database isn't {url}: its code sets another source, write or read");
+        assert!(copied, "the app's default database isn't only {url}: it has another source, or a write or read endpoint");
     }
     app
 }
