@@ -249,8 +249,7 @@ Verified against both frameworks; details and evidence are in `references/go-rus
 - **Templates:** `html/template` → MiniJinja (`{{.Body}}` → `{{ inertia }}`,
   `{{vite "a.tsx"}}` → `{{ vite("a.tsx") }}`). The JS frontend is unchanged.
 - **Gaps:** read the map's "NOT FOUND in Rust" lists before planning; for example Go's
-  `r.AfterResponse`, the `number` helpers and several queue assertions have no Rust
-  equivalent.
+  `r.AfterResponse`, the `number` helpers and route names have no Rust equivalent.
 
 ## What survives the cutover
 

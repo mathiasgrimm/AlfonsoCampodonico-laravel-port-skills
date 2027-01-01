@@ -570,7 +570,7 @@ tracing::info!(order = order.id, "Order placed.");
 | Request ID | `r.ID()`, `web.RequestID(ctx)` | `RequestId` extractor |
 | Extend | `Options.LogHandler func(next slog.Handler, env) (slog.Handler, error)`, `Options.Logger`, `web.LogHandler` | `with_logging(\|logging, _\| logging.layer(..))` |
 | SQL logs | a `query` line for each statement at `LOG_LEVEL=debug`; `Options.QueryListener` | `db::listen(\|query\| ..)` in a `booted` callback |
-| Disconnected client | | logged as status 499 |
+| Disconnected client | logged as status 499 | same |
 
 Same on both: `X-Request-Id` header, request lines logged at info only when local, `LOG_CHANNEL=stderr` default, Cloud socket channels. Any log pipeline that parses JSON fields (`request_id` vs `request.id`) or globs `laravel-*.log` breaks across the port.
 
@@ -824,7 +824,7 @@ NOT FOUND in Go (present in Rust):
 - Attribute discovery (`#[command]`, `#[listener]`, `#[job]`, `#[singleton]`, `#[bind]`, `#[flag]`, `#[schedule::tasks]`, `#[derive(Section)]`); Go needs explicit lists.
 - Lazy container with `bind`/`singleton_as`/trait bindings and `swap_as`.
 - `laravel::prelude`.
-- Typed config sections with `#[env(.., required)]` that fail startup.
+- Typed config sections (`#[env(..)]`). A missing `env.Require` stops the startup in Go too.
 - Mutable request context (`context::add` visible to later code without passing a new ctx).
 - `RUST_LOG` precedence; EnvFilter targets like `laravel::cache`.
 - Typed clap command arguments and `visible_alias`.
@@ -832,7 +832,6 @@ NOT FOUND in Go (present in Rust):
 - Kill-on-drop for running processes.
 - `in_tz(..)` on the value, strftime formatting.
 - Route URL generation by handler path (`route!`), `RouteParam` trait.
-- 499 status logged for disconnected clients.
 - `ServiceProvider::boot` async hook and `config()` hook for packages.
 
 
@@ -1225,7 +1224,7 @@ Both default to 302; with Inertia, 302 becomes 303 after PUT/PATCH/DELETE on bot
 | `web.Download(path, name)` | `File::download(path).name(name)` |
 | `web.File(path)` | `File::new(path).content_type(..)` |
 | `web.DiskFile`, `web.DiskDownload` | storage helpers (see storage section) |
-| `web.Attachment(name, io.Reader)` | `Download::new(name, contents)`, `Download::stream`, `Download::try_stream` |
+| `web.Attachment(name, io.Reader)`, `web.StreamDownload(name, func(w io.Writer) error)` | `Download::new(name, contents)`, `Download::stream`, `Download::try_stream` |
 | (none) | `File::delete_after_send()` |
 | `web.Stream(func(w io.Writer) error)` (text/plain) | `Streamed::channel(async \|sender\| ..).content_type(..)`, `Streamed::new(stream)` |
 | `web.StreamJSON(iter)`, `web.JSONStream[T]{Items, Key}.Response()` | `JsonStream::try_new(cursor).key("users")` |
@@ -1649,11 +1648,10 @@ NOT FOUND in Go (present in Rust):
 - 415 Unsupported Media Type from the `Json<T>` extractor.
 - Mandatory authorization on validated input (`anyone`/`authenticated`/`authorize(..)`).
 - `File::delete_after_send()`.
-- `Download::stream` / `Download::try_stream`.
-- `rate_limit` nested `Result` (`??`) style; `Throttle::and(..)` composing limits on the middleware value.
+- `rate_limit` nested `Result` (`??`) style.
 - `errors.status::<T>(code)` to map an error type to a status in config.
 - Health route answering 503 when boot failed.
-- `request.route_as::<T>(..)` typed route param lookup returning 404.
+- `request.route_as::<T>(..)` typed route param lookup returning 404, for other types than an integer (`r.PathInt`).
 
 
 ---
@@ -1681,7 +1679,7 @@ Headline answer to "can the ported app run against the existing production datab
 | Replicas | `DB_READ_HOSTS`, `DB_WRITE_URL`, `DB_STICKY` (on by default); `db.Writer(r)` returns a context, `middleware.PreventStaleDatabaseReads{}` | `DB_READ_HOSTS`, `DB_WRITE_URL`, `DB_STICKY` (on by default); `Endpoint::hosts([...])`, `.read(..)`, `.sticky(true)`, `.use_write_connection()` |
 | Runtime connections | `db.Open(db.Config{...}, postgres.Driver)` | `Inject<DatabaseManager>`: `add_connection`, `remove_connection`, `connect` |
 | Lost connection | reconnects and runs the query once more, outside transactions | same, except cursors |
-| Scoped default | not found | `db::using_connection("tenant_42", async {..})` |
+| Scoped default | pass on the context from `db.Connection(ctx, "tenant_42")` | `db::using_connection("tenant_42", async {..})` |
 
 Evidence: `go:docs/database.md` (Configuration, Read and write connections), `rust:docs/database.md` (Configuration, Using multiple connections, Read and write connections).
 
@@ -2399,8 +2397,7 @@ NOT FOUND in Rust (present in Go):
 - Subdirectory scanning of `database/migrations/`.
 
 NOT FOUND in Go (present in Rust):
-- `db::using_connection` (scoped default connection) and named connections added or removed at runtime (Go has `db.Open` for an unnamed one).
-- `.unprepared()` aside, `scalar::<T>()` shortcut; `insert_returning_id`, `*_returning_as`.
+- Named connections added or removed at runtime (Go has `db.Open` for an unnamed one).
 - Delete with `order_by`/`limit` on model queries (Go errors).
 - `to_sql()` schema inspection.
 - Compile-time checks: missing required column in `create!`, unknown relation, secrets not `#[serde(skip)]`.
@@ -2570,7 +2567,7 @@ Evidence: `go:docs/authentication.md` #your-user-type, #the-session-middleware, 
 | `auth.LogoutCurrentDevice(r)`, `auth.LogoutOtherDevices(r, pw)` | `auth.logout_current_device()`, `auth.logout_other_devices(&pw)` |
 | `auth.RequirePassword{}` + `auth.ConfirmPassword(r, pw)` | `RequirePassword` + `auth.confirm_password(&pw)` |
 | `auth.UpdatePassword(r, pw)` (hashes, logs out other devices) | `auth.update_password(&pw).await?` |
-| `auth.CheckPassword(r, pw) bool`, rule `auth.CurrentPassword` | `#[validate(current_password)]` |
+| `auth.CheckPassword(r, pw) bool`, rule `auth.CurrentPassword` | `auth.check_password(&password).await?` on the `Auth<User>` argument, `#[validate(current_password)]` |
 | `r.User[models.User]()` (nil for guest) | extractor `Authenticated<User>` (derefs to `User`) |
 | `auth.User[models.User](ctx)` | `auth.user().await? -> Option<User>`; `request.user().await?` with type annotation |
 | `auth.Check(ctx) bool`, `auth.ID(ctx) string` (`""` for guest) | `auth.check().await?`, `auth.id().await? -> Option<Id>`, `request.authenticated().await?` |
@@ -3213,7 +3210,6 @@ NOT FOUND in Rust (present in Go):
 - `auth.WithUser(ctx, &user)` (log a user into a job/listener context).
 - `auth.Allows(ctx, &user, ability)` / `auth.AuthorizeFor` as free functions (use `user.can` / `.authorize` on an `Authorizable` value).
 - `auth.ModelUsers[U]` embedding to override single queries (Rust: implement the provider).
-- `auth.CheckPassword(r, pw)` as a free function (Rust: `current_password` rule).
 - Listener on an interface type (`laravel.Listen(func(ctx, e Auditable) error)`).
 - `task.Both`, `task.Each`, `task.NewGroup` as named helpers (use `try_join!`, `map`, `spawn`).
 - `sms.Normalize` free function.
@@ -3295,7 +3291,7 @@ Prop helpers:
 | `inertia.Optional(fn)` | `inertia::optional(..)` |
 | `inertia.Always(v)` | `inertia::always(v)` |
 | `inertia.Merge(v).Prepend().MatchOn("id").AppendAt("data")`, `inertia.DeepMerge(v)` | `inertia::merge(v)` + `.prepend()`, `.match_on()`, `.append_at()`, `.prepend_at()` (`props/prop.rs` `prepend`, `append_at`), `inertia::deep_merge(v)` |
-| `inertia.Once(v).Until(time.Time)` | `inertia::once(..).until(7.days()).fresh_if(cond)` |
+| `inertia.Once(v).Until(time.Time).Fresh(cond)` | `inertia::once(..).until(7.days()).fresh_if(cond)` |
 | `inertia.Scroll(fn)` | `inertia::scroll(paginator)`, `inertia::scroll_with(async \|\| ..)` |
 | `inertia.Live(value, events...)` | `inertia::live(value, listeners)` |
 | (n/a) | `inertia::null()`, `.when(cond, \|p\| ..)` |
@@ -3397,7 +3393,7 @@ Component file existence check: both check `resources/js/pages/<name>.{tsx,jsx,t
 - **Go only**: `INERTIA_SSR_URL` env (go:src/config/config.go `FromEnv`). NOT FOUND in Rust config (rust:crate/laravel-rust-core/src/config/inertia.rs has only `ssr`).
 - **Go only (documented)**: `AllErrors`, `RootID`, `PreserveBigIntegers` / `inertia.PreserveBigIntegers(r)`. Rust has `all_errors`, `root_id`, `preserve_big_integers`, `expose_shared_prop_keys` on `inertia::Config` (rust:crate/inertia-laravel-rust/src/config.rs `root_id`, `share`) but NOT documented in rust:docs.
 - **Rust only**: `head` prop name configurable (`inertia_prop`); Go fixed `head` (go:src/inertia/inertia.go `headProp`).
-- **Rust only**: `Inertia` extractor (`inertia.flash(..).back()`), `request.inertia()` for error renderers, `inertia::null()`, `.when()`, `try_lazy`, `.fresh_if`.
+- **Rust only**: `Inertia` extractor (`inertia.flash(..).back()`), `request.inertia()` for error renderers, `inertia::null()`, `.when()`.
 - **differs**: shared props are a struct field func (`Share`) in Go vs trait method on `HandleInertiaRequests` in Rust; registration `m.Web.Append(inertia.Middleware{...})` vs `web.append(inertia::middleware(HandleInertiaRequests))`.
 - **differs**: prop key casing is verbatim on both, but Rust's idiom produces snake_case (`can_edit`) unless you write `canEdit => can_edit`; Go keys are string literals so camelCase is natural (rust:docs/inertia.md "Props").
 - **differs**: Go nil-pointer prop -> `null`, absent map key -> omitted; Rust `None` -> `null`, false `if` block in `props!` -> omitted.
@@ -3539,7 +3535,7 @@ Go: `fake := <pkg>test.New(client)`, one per kind per client, asserts are generi
 | Subsystem | Go | Rust | Notes |
 |---|---|---|---|
 | Events | `eventtest.New` - `AssertDispatched[E](match...)`, `AssertDispatchedTimes`, `AssertNotDispatched`, `AssertNothingDispatched` | `event::fake()` - `assert_dispatched`, `_times`, `_where`, `assert_not_dispatched(_where)`, `assert_nothing_dispatched` | |
-| Queue | `queuetest.New` - `AssertPushed/PushedTimes/NotPushed/NothingPushed/PushedWithoutChain/Chained/Batched/BatchCount/NothingBatched/BatchCancelled`, plus attempt asserts `AssertReleased/ReleasedAfter/Deleted/Failed/FailedWith/Succeeded` | `queue::fake()` - `assert_pushed(_times/_where)`, `assert_not_pushed(_where)`, `assert_nothing_pushed`, `assert_pushed_without_chain`, `assert_chained`, `assert_batched`, `assert_batch_count`, `assert_nothing_batched` | job-attempt asserts and `BatchCancelled` Go only |
+| Queue | `queuetest.New` - `AssertPushed/PushedTimes/NotPushed/NothingPushed/PushedWithoutChain/Chained/Batched/BatchCount/NothingBatched/BatchCancelled`, plus attempt asserts `AssertReleased/ReleasedAfter/Deleted/Failed/FailedWith/Succeeded` | `queue::fake()` - `assert_pushed(_times/_where)`, `assert_not_pushed(_where)`, `assert_nothing_pushed`, `assert_pushed_without_chain`, `assert_chained`, `assert_batched`, `assert_batch_count`, `assert_nothing_batched`; one attempt: `app.job(job).await`, then `assert_released/released_after/deleted/failed/failed_with/succeeded/batch_cancelled` | Go runs one attempt with `queuetest.Attempt(t, ctx, job)` |
 | Mail | `mailtest.New` - `AssertSent/SentTimes/NotSent/NothingSent/Queued/QueuedTimes` | `mail::fake()` - `assert_sent(_times/_where)`, `assert_not_sent`, `assert_nothing_sent`, `assert_queued(_times/_where)` | |
 | Notifications | `notificationtest.New` - `AssertSent/SentTo/SentTimes/NotSent/NotSentTo/NothingSent` | `notification::fake()` - same + `_where`, `assert_sent_to_where` | |
 | HTTP client | `httpclienttest.New` - `Respond`, `PreventStrayRequests`, `AllowStrayRequests`, `AssertSent/SentCount/NotSent/NothingSent` | `client::fake().with("api.github.com/*", json!(..))` - `assert_sent`, `assert_sent_count`, `assert_not_sent`, `assert_nothing_sent` | |
@@ -3569,7 +3565,7 @@ Go: pass `client.Context()` (or `client.ActingAs(&u).Context()`) to functions; `
 - **differs**: Go headers/token set on a derived client (sticky); Rust per-request builder methods.
 - **differs**: Go fakes bound to a client (`<pkg>test.New(client)`); Rust fakes are drop guards scoped to the test task.
 - **differs**: DB copy granularity per package (Go) vs per test (Rust).
-- **Go only**: `slacktest`, queue job-attempt asserts (`AssertReleased`, `AssertFailed`, ...), `client.Attempt`, `AssertRenders`, `client.NewBrowser()`, `WithoutRedirects`, `From(page)`, `AssertNotStarted` for workflows, SQLite in-memory test DB.
+- **Go only**: `slacktest`, `AssertRenders`, `client.NewBrowser()`, `WithoutRedirects`, `AssertNotStarted` for workflows, SQLite in-memory test DB.
 - **Rust only**: `_where` closure variants on most fakes; `app.swap`/`swap_as` container swapping; `cargo nextest` support; builder-level `.seed(..)`.
 
 ---
@@ -3709,7 +3705,6 @@ NOT FOUND in Rust (present in Go):
 - `number` package (Format, Abbreviate, FileSize, Percentage, Ordinal, Cents, Currency).
 - `str.Plural(word, count)` count overload.
 - Slack-specific fake (`slacktest`).
-- Queue job-attempt assertions (`AssertReleased`, `AssertReleasedAfter`, `AssertDeleted`, `AssertFailed`, `AssertFailedWith`, `AssertSucceeded`), `AssertBatchCancelled`.
 - Workflow `AssertNotStarted`; SMS plain `AssertSent`/`AssertQueued` (only `_times`/`_where`).
 - `AssertRenders(view, data)` view assertion.
 - SQLite in-memory test database note in testing.md.
@@ -3718,7 +3713,7 @@ NOT FOUND in Rust (present in Go):
 NOT FOUND in Go (present in Rust):
 - Renameable Inertia `head` prop (`head.inertia_prop(..)`).
 - `Inertia` handler extractor (`inertia.flash(..).back()`), `request.inertia()` in error renderers.
-- `inertia::null()`, `.when(cond, ..)`, `try_lazy`, `once(..).fresh_if(..)`.
+- `inertia::null()`, `.when(cond, ..)`.
 - `#[laravel::test]` attribute / param-less unit test mode (Go uses plain `testing`).
 - `_where` closure variants on event/queue/mail/notification/broadcast/process/workflow fakes (Go uses optional `match ...func(E) bool` args on some, e.g. `AssertDispatched[E](match...)`).
 - Container `app.swap` / `swap_as` (Go mutates `services.From(ctx)` fields instead).
