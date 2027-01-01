@@ -1046,7 +1046,7 @@ path, err := f.Avatar.Store(r, storage.Use("public"), "avatars"); f.Avatar.Store
   - `r.Query` drops bad optional params silently (keeps zero / starting value).
   - File type from content sniffing; `Name` untrusted; uploads are temp files deleted after response.
   - Behind LB, `r.IP()` / scheme wrong until `m.TrustedProxies` set (auto-trusted on Laravel Cloud).
-- **NOT FOUND:** `$request->input()/all()/only()/except()/has()/filled()/missing()/merge()/boolean()/date()/enum()` (use structs), `$request->file()` direct accessor, `$request->fullUrlIs()`, `hasFile()` — NOT FOUND in docs. Source only: `r.IsAJAX()`, `r.IsJSON()`, `r.WantsJSON()`, `r.PeekBody(n)`, `r.ParseInput()`, `r.RouteField(param)`, `r.ID()` (web/request.go etc.).
+- **NOT FOUND:** `$request->input()/all()/only()/except()/has()/filled()/missing()/merge()/boolean()/date()/enum()` (use structs), `$request->file()` direct accessor, `$request->fullUrlIs()`, `hasFile()`: NOT FOUND in docs. Source only: `r.IsAJAX()`, `r.IsJSON()`, `r.WantsJSON()`, `r.PeekBody(n)`, `r.ParseInput()`, `r.RouteField(param)`, `r.ID()` (web/request.go etc.).
 
 ## Validation & FormRequest  (docs: validation.md)
 
@@ -1122,7 +1122,7 @@ Placeholders: `:attribute :Attribute :ATTRIBUTE :min :max :size :value :digits :
   - Error bag via `r.ValidateIn` or hidden `_form` input.
   - Precognition: call `.Precognitive()` on the route. On a live check `r.Validate` returns an error even when the fields pass, so keep writes after it. `isPrecognitive()` is `r.IsPrecognitive()`.
   - Custom rule non-`Fail` error = hard error to error handler (not a field error).
-- **NOT FOUND:** pipe-string rules (`'required|max:255'`), `Validator::make`, `$validator->after()` / `withValidator` / `passedValidation` / `prepareForValidation` (use handler checks / `transform` tag / `r.Transform`), PHP lang files `lang/en/validation.php` & `attributes()` (use `.Label`/`.Message`, or `lang/en.json`: see [Localization](#localization--docs-localizationmd)), `required_if/_unless/_with/_without/accepted_if/declined_if/prohibited_if/missing_if/exclude*` as rules (use `rule.When`), `Rule::enum` (use `rule.In` with constants), `nullable`/`array`/`sometimes` as rules (types), `dimensions`, `active_url`, `mimetypes` (merged into `Mimes`), `in_array`, `prohibits`, `any_of`, `Password::uncompromised` — NOT FOUND in docs (several messages exist in validation/messages.go but no rule constructors in validation/rule/).
+- **NOT FOUND:** pipe-string rules (`'required|max:255'`), `Validator::make`, `$validator->after()` / `withValidator` / `passedValidation` / `prepareForValidation` (use handler checks / `transform` tag / `r.Transform`), PHP lang files `lang/en/validation.php` & `attributes()` (use `.Label`/`.Message`, or `lang/en.json`: see [Localization](#localization--docs-localizationmd)), `required_if/_unless/_with/_without/accepted_if/declined_if/prohibited_if/missing_if/exclude*` as rules (use `rule.When`), `Rule::enum` (use `rule.In` with constants), `nullable`/`array`/`sometimes` as rules (types), `dimensions`, `active_url`, `mimetypes` (merged into `Mimes`), `in_array`, `prohibits`, `any_of`, `Password::uncompromised`: NOT FOUND in docs (several messages exist in validation/messages.go but no rule constructors in validation/rule/).
 
 ## Responses  (docs: responses.md)
 
