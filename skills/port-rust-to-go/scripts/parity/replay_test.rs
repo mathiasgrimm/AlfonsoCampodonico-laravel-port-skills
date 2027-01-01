@@ -11,6 +11,7 @@
 //! Check the installed docs (testing.md) if any call below has moved.
 
 use laravel::Application;
+use laravel::config::database::Source;
 use laravel::testing::prelude::*;
 use serde_json::Value;
 
@@ -42,13 +43,27 @@ fn parity_app() -> Application {
         ("CACHE_STORE".into(), "memory".into()),
         ("SESSION_DRIVER".into(), "memory".into()),
         ("QUEUE_CONNECTION".into(), "sync".into()),
+        ("MAIL_MAILER".into(), "log".into()),
     ];
     for pair in std::env::var("PARITY_RUST_ENV").unwrap_or_default().split(',') {
         if let Some((key, value)) = pair.split_once('=') {
             env.push((key.trim().into(), value.into()));
         }
     }
-    app::configure().for_testing(env!("CARGO_MANIFEST_DIR")).with_envs(env).create()
+    let value = |key: &str| env.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.clone()).unwrap_or_default();
+    let (url, write, read) = (value("DATABASE_URL"), value("DB_WRITE_URL"), value("DB_READ_HOSTS"));
+    let app = app::configure().for_testing(env!("CARGO_MANIFEST_DIR")).with_envs(env).create();
+    if std::env::var("PARITY_DIR").is_ok() {
+        // Code in src/config/database.rs can choose another database than the variables do.
+        let databases = &app.config().database;
+        let copied = databases.connections.get(&databases.default).is_some_and(|used| {
+            matches!(&used.source, Source::Url(used) if *used == url)
+                && used.write.is_some() != write.is_empty()
+                && used.read.is_some() != read.is_empty()
+        });
+        assert!(copied, "the app's default database isn't {url}: its code sets another source, write or read");
+    }
+    app
 }
 
 #[laravel::test(app = parity_app)]
@@ -76,6 +91,10 @@ async fn replay_requests(app: Application) {
         let method = request["m"].as_str().unwrap();
         let uri = substitute(request["u"].as_str().unwrap());
         let mut pending = app.request(method.parse().unwrap(), &uri);
+        // First: it sets headers that the request may replace.
+        if let Some(body) = request.get("b") {
+            pending = pending.json(serde_json::from_str::<Value>(&substitute(&body.to_string())).unwrap());
+        }
         pending = pending.header("accept", "application/json");
         // "as" may be missing, null, a string or a number.
         let who = match request.get("as") {
@@ -91,9 +110,6 @@ async fn replay_requests(app: Application) {
             for (name, value) in headers {
                 pending = pending.header(&name.to_lowercase(), substitute(value.as_str().unwrap()));
             }
-        }
-        if let Some(body) = request.get("b") {
-            pending = pending.json(serde_json::from_str::<Value>(&substitute(&body.to_string())).unwrap());
         }
         let response = pending.await;
         out.push(json!({
