@@ -225,11 +225,10 @@ Verified against both frameworks; details and evidence are in `references/go-rus
   Rust's body in `Errors.Render` if clients depend on it.
 - **Input is looser in Go.** A missing field gets its zero value instead of Rust's 422
   "The X field is required."; add `rule.Required` where Rust rejected a missing
-  field (422 in a body, 400 in a query string), so not on one with `Option`, `Sometimes`,
-  `#[default]` or `#[serde(default)]`. Query fields with such a fallback also ignored an
-  invalid value: preset the default in the struct and read it with `r.QueryInto`. Go never
-  answers 415 for a non-JSON body.
-  Authorization on input structs
+  field (422 in a body, 400 in a query string). Query fields with a fallback (`Option`,
+  `Sometimes`, `#[default]`, `#[serde(default)]`) also ignored an invalid value:
+  preset the default in the struct and read it with `r.QueryInto`. Go never answers 415 for a
+  non-JSON body. Authorization on input structs
   is optional in Go: port each `authorize(..)` to an `Authorize(r) error` method, or the
   check silently disappears.
 - **`expects_json()` is `ExpectsJSON`**, true on every API route on both sides.
@@ -284,8 +283,8 @@ section D says which, with the details and a plan for the switch.
   Never run `cache:clear` for the switch: it ignores the prefix and empties the whole Redis
   database or table.
 - **AI conversations don't cross.** Both frameworks use the same two table names with different
-  columns, so the target's migration fails until the old tables and one index are renamed. See
-  section 17 of the map's section D before you add that migration.
+  columns, so the target's migration fails until the old tables and, on SQLite and PostgreSQL,
+  one index are renamed. See section 17 of the map's section D before you add that migration.
 - **Framework tables** (`cache`, `cache_locks`, `jobs`, `failed_jobs`, `job_batches`,
   `job_batch_jobs`, `sessions`, `features`, `personal_access_tokens`, workflow tables) have
   the same columns; the AI tables don't. Neither side has a password-reset table.

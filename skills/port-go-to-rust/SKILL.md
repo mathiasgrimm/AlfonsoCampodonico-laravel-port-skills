@@ -273,8 +273,8 @@ section D says which, with the details and a plan for the switch.
   Never run `cache:clear` for the switch: it ignores the prefix and empties the whole Redis
   database or table.
 - **AI conversations don't cross.** Both frameworks use the same two table names with different
-  columns, so the target's migration fails until the old tables and one index are renamed. See
-  section 17 of the map's section D before you add that migration.
+  columns, so the target's migration fails until the old tables and, on SQLite and PostgreSQL,
+  one index are renamed. See section 17 of the map's section D before you add that migration.
 - **Framework tables** (`cache`, `cache_locks`, `jobs`, `failed_jobs`, `job_batches`,
   `job_batch_jobs`, `sessions`, `features`, `personal_access_tokens`, workflow tables) have
   the same columns; the AI tables don't. Neither side has a password-reset table.
@@ -295,9 +295,9 @@ section D says which, with the details and a plan for the switch.
   a table, `ORDER BY`, `>` and `=` on those columns are wrong. The map's section C, 6.2 has
   the options. Rewriting the old values is one of them: the user decides, on a copy first,
   and it never goes into a migration that runs by itself. Rust also deletes live rows that Go
-  wrote: don't run a prune command with less than the default 24 hours while Go's rows exist,
-  and expect a switch back to find Go's cache entries gone. Postgres and MySQL are
-  unaffected.
+  wrote: give `auth:prune-tokens` at least 24 hours, and `queue:prune-batches` and
+  `workflow:prune` a day more than you want to keep. Expect a switch back to find Go's cache
+  entries gone. Postgres and MySQL are unaffected.
 
 ## Translation habits
 

@@ -2012,7 +2012,7 @@ Consequences on SQLite after a cutover:
 - `ORDER BY created_at` interleaves wrongly: at the same date, `'2026-12-02 ...'` (Go row) sorts before `'2026-12-02T...'` (Rust row) regardless of time, because `' '` (0x20) < `'T'` (0x54).
 - `WHERE created_at > ?` with a Rust-bound value against Go-written rows (and vice versa) compares text, not time.
 - Equality on a timestamp never matches across the two formats.
-- The framework's own tables are hit too (run): in SQL comparisons in Rust, every Go expiry later the same UTC day has passed. Rust ignores Go's cache locks, runs a delayed Go job at once, and deletes live rows: its automatic pruning empties Go's entries out of `cache`, whatever their `CACHE_PREFIX`, and a prune command with less than 24 hours (`auth:prune-tokens --hours=0`) deletes rows too early, valid tokens included. Keep the default of 24 while Go-written rows exist. In the other direction nothing is lost: Go keeps expired rows longer and leaves due Rust jobs waiting until the next UTC day.
+- The framework's own tables are hit too (run): in SQL comparisons in Rust, every Go expiry later the same UTC day has passed. Rust ignores Go's cache locks, runs a delayed Go job at once, and deletes live rows: its automatic pruning empties Go's entries out of `cache`, whatever their `CACHE_PREFIX`, and a prune command deletes Go-written rows up to a day too early. Give `auth:prune-tokens` at least its default 24 hours, so that it only deletes expired tokens. Give `queue:prune-batches` and `workflow:prune` a day more than you want to keep: with their default of 24, one that finished minutes ago can go (these two read, not run). In the other direction nothing is lost: Go keeps expired rows longer and leaves due Rust jobs waiting until the next UTC day.
 - Options: read columns shared with Go-written history as civil `DateTime` in Rust (space format, no zone; `=` can still miss, because Go trims the zeros that Rust keeps in a fraction); or move the data to PostgreSQL or MySQL first; or rewrite the old values once. A rewrite changes the user's data: it is their decision, tried on a copy first. Never put it in a migration that runs by itself. Postgres/MySQL need nothing.
 
 ### 6.3 Other column formats
@@ -2299,7 +2299,7 @@ Trap: Go's `{"time": ..}` means an instant; Rust's `{"time": ..}` means a civil 
 
 Shared env: `SEARCH_ENGINE` (`database`, `meilisearch`, `typesense`, `turbopuffer`, `discard`), `SEARCH_QUEUE`, `SEARCH_PREFIX`. Shared commands: `search:index`, `search:import`, `search:delete-index`.
 
-Byte compatibility of documents in an external engine (field names, weight encoding) is not verified, so keep the old index. Once the source's requests and workers have stopped, give the target a new `SEARCH_PREFIX`, run its `search:index` and `search:import` with `SEARCH_QUEUE=false`, and check the results before you start it. Both name the sync job `laravel.search.sync` with different contents, so one app's worker can't run the other's. To go back, rebuild the old index from the current data. Removing an index is the user's call. The `database` engine uses the app tables directly.
+Byte compatibility of documents in an external engine (field names, weight encoding) is not verified, so keep the old index. Once the source's requests and workers have stopped, give the target a new `SEARCH_PREFIX`, run its `search:index` and `search:import` with `SEARCH_QUEUE=false`, and check the results before you start it. Both name the sync job `laravel.search.sync` with different contents. To go back, rebuild the old index from the current data. Removing an index is the user's call. The `database` engine uses the app tables directly.
 
 Evidence: `go:docs/search.md`, `rust:docs/search.md`.
 
@@ -2376,7 +2376,6 @@ Evidence: `go:docs/redis.md`, `rust:docs/redis.md`.
 | New MariaDB uuid column | Rust creates native `uuid` | Go creates `char(36)` | same |
 | Morph `*_type` values | yes (snake-case default) | yes | `go:docs/model-relationships.md`; `rust:docs/model-relationships.md` |
 | Pagination JSON | identical key sets | identical | `pagination.go` `MarshalJSON`, `cursor.go` `MarshalJSON`; `rust: pagination/mod.rs` |
-| Cursor tokens (int/string keys) | yes | yes | `cursor.go`; `cursor.rs` |
 | Cursor tokens | only over integer and plain text columns (12.3) | same | `cursor.go`; `cursor.rs` |
 | API JSON key case | Go untagged fields are PascalCase; Rust snake_case | add tags/renames | `go:docs/models.md`; `rust:docs/models.md` |
 | Timestamps in API JSON | same RFC 3339 `Z` minimal fraction | same | `RFC3339Nano`; jiff Display |
