@@ -12,6 +12,9 @@
 [![Laravel for Rust version the skills were checked against](https://img.shields.io/badge/dynamic/json?label=Laravel%20for%20Rust&query=%24%5B%22port-laravel-to-rust%22%5D.to&url=https%3A%2F%2Fraw.githubusercontent.com%2FAlfonsoCampodonico%2Flaravel-port-skills%2FHEAD%2Fversions.json)](https://github.com/laravel/rust)
 [![Laravel for Go version the skills were checked against](https://img.shields.io/badge/dynamic/json?label=Laravel%20for%20Go&query=%24%5B%22port-laravel-to-go%22%5D.to&url=https%3A%2F%2Fraw.githubusercontent.com%2FAlfonsoCampodonico%2Flaravel-port-skills%2FHEAD%2Fversions.json)](https://github.com/laravel/go)
 
+> [!NOTE]
+> This is an independent, community project. It is not an official or first-party Laravel project, and is not affiliated with, endorsed by, or sponsored by Laravel. "Laravel" is a trademark of its respective owner.
+
 Skills for porting apps between Laravel PHP, [Laravel for Go](https://github.com/laravel/go) and [Laravel for Rust](https://github.com/laravel/rust), for Claude Code, Codex, or Cursor.
 
 | Skill | From | To |
