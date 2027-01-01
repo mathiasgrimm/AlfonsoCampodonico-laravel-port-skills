@@ -42,29 +42,37 @@ require "$appDir/vendor/autoload.php";
 @class_exists(Illuminate\Session\ArraySessionHandler::class);
 error_reporting(E_ALL & ~E_DEPRECATED);
 
-/** Boots the app for this request, as the kernel's handle() does, and checks its database. */
-function bootOnCopy($app, $request, array $env)
+/** Stops unless this connection's settings are those of the copy in PARITY_ENV. */
+function mustBeCopy(array $connection, array $env)
 {
-    $app->instance('request', $request);
-    // Before the providers, which can already write. Later, getConfig() shows only the write side.
-    $app->afterBootstrapping(Illuminate\Foundation\Bootstrap\LoadConfiguration::class, function ($app) {
-        $database = $app['config']['database'];
-        $default = Illuminate\Support\Arr::get($database['connections'], $database['default']);
-        if (isset($default['read']) || isset($default['write'])) {
-            fwrite(STDERR, "The app's database connection has a read or write block: remove it from config/database.php in a copy of the app.\n");
-            exit(1);
-        }
-    });
-    $kernel = $app->make(Illuminate\Contracts\Http\Kernel::class);
-    $kernel->bootstrap();
-    $db = $app->make('db')->connection();
     foreach (['database' => 'DB_DATABASE', 'host' => 'DB_HOST', 'port' => 'DB_PORT', 'unix_socket' => 'DB_SOCKET'] as $key => $name) {
-        $used = implode(',', (array) ($db->getConfig("connect_via_$key") ?? $db->getConfig($key)));
+        $used = implode(',', (array) ($connection["connect_via_$key"] ?? $connection[$key] ?? ''));
         $wanted = $env[$name] ?? '';
         if ($used !== $wanted) {
             fwrite(STDERR, "The app would use the $key '$used', but PARITY_ENV has $name='$wanted'. Set it to the copy's.\n");
             exit(1);
         }
     }
+}
+
+/** Boots the app for this request, as the kernel's handle() does, and checks its database. */
+function bootOnCopy($app, $request, array $env)
+{
+    $app->instance('request', $request);
+    // Before the providers, which can already write.
+    $app->afterBootstrapping(Illuminate\Foundation\Bootstrap\LoadConfiguration::class, function ($app) use ($env) {
+        $database = $app['config']['database'];
+        $default = Illuminate\Support\Arr::get($database['connections'], $database['default']);
+        if ($default === null) return; // A provider defines it.
+        if (isset($default['read']) || isset($default['write'])) {
+            fwrite(STDERR, "The app's database connection has a read or write block: remove it from config/database.php in a copy of the app.\n");
+            exit(1);
+        }
+        mustBeCopy((new Illuminate\Support\ConfigurationUrlParser)->parseConfiguration($default), $env);
+    });
+    $kernel = $app->make(Illuminate\Contracts\Http\Kernel::class);
+    $kernel->bootstrap();
+    // Again: a provider can choose another database.
+    mustBeCopy($app->make('db')->connection()->getConfig(), $env);
     return $kernel;
 }

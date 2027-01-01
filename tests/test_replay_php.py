@@ -29,7 +29,7 @@ return new class {
     public function afterBootstrapping() {}
     public function bootstrap() { fwrite(STDERR, 'booted'); }
     public function connection() { return $this; }
-    public function getConfig($key) { return $key === 'database' ? '/copy.sqlite' : null; }
+    public function getConfig() { return ['database' => '/copy.sqlite']; }
     public function handle($content) { $this->content = $content; $this->headers = $this; return $this; }
     public function get() { return 'application/json'; }
     public function getStatusCode() { return 200; }
