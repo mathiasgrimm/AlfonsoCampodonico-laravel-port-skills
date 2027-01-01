@@ -323,8 +323,8 @@ The framework encodes with `encoding/json/v2`. Compared with PHP's `json_encode`
   and any `omitempty`/`omitzero` fields against PHP, which keeps `null` keys unless a
   Resource used `when()`/`whenLoaded()`.
 - **Map key order isn't PHP's insertion order.** Use structs, whose field order is
-  stable, for every response body. The framework's own 422 body is a map: `message` and
-  `errors` swap places at random.
+  stable, for every response body. The framework's own 422 body is a map with
+  sorted keys: `errors` comes before `message`.
 - **Exact bytes:** there's no `web.Raw`. When you encode the body yourself (a PHP-style
   encoder, pretty-printed bodies), return
   `&web.Response{Status: s, Header: http.Header{"Content-Type": {"application/json"}}, Body: b}`.
@@ -383,7 +383,9 @@ With the same `APP_KEY`:
 - **Not compatible:**
   - Session payloads: every user logs out once, and forms open during the switch get
     a 403.
-  - Cache values: flush or namespace them.
+  - Cache values: give the Go app its own `CACHE_PREFIX`. Don't clear the cache:
+    `cache:clear` ignores the prefix and empties the whole Redis database or table, PHP's
+    sessions and queues included when they're in the same Redis database.
   - Queue payloads: drain the PHP queues before switching workers. A Go worker sends a
     PHP job straight to the failed jobs, which is one more reason for separate tables.
   - Remember-me cookies and password-reset tokens.
