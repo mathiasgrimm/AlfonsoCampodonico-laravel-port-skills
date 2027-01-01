@@ -1046,7 +1046,7 @@ path, err := f.Avatar.Store(r, storage.Use("public"), "avatars"); f.Avatar.Store
   - `r.Query` drops bad optional params silently (keeps zero / starting value).
   - File type from content sniffing; `Name` untrusted; uploads are temp files deleted after response.
   - Behind LB, `r.IP()` / scheme wrong until `m.TrustedProxies` set (auto-trusted on Laravel Cloud).
-- **NOT FOUND:** `$request->input()/all()/only()/except()/has()/filled()/missing()/merge()/boolean()/date()/enum()` (use structs), `$request->file()` direct accessor, `$request->fullUrlIs()`, `$request->userAgent()`, `hasFile()` — NOT FOUND in docs. Source only: `r.IsAJAX()`, `r.IsJSON()`, `r.WantsJSON()`, `r.PeekBody(n)`, `r.ParseInput()`, `r.RouteField(param)`, `r.ID()` (web/request.go etc.).
+- **NOT FOUND:** `$request->input()/all()/only()/except()/has()/filled()/missing()/merge()/boolean()/date()/enum()` (use structs), `$request->file()` direct accessor, `$request->fullUrlIs()`, `hasFile()` — NOT FOUND in docs. Source only: `r.IsAJAX()`, `r.IsJSON()`, `r.WantsJSON()`, `r.PeekBody(n)`, `r.ParseInput()`, `r.RouteField(param)`, `r.ID()` (web/request.go etc.).
 
 ## Validation & FormRequest  (docs: validation.md)
 
@@ -2405,7 +2405,7 @@ return auth.RedirectIntendedRoute("dashboard")
 
 - **Live Sanctum tokens must keep working** (the usual case, and the only one that lets you roll back to PHP): keep Sanctum's table and use the guard below. Leave `m.Tokens` off and never register `auth.CreateTokensTable`: on this database it fails with `table "personal_access_tokens" already exists`.
 - **No Sanctum table** (a new database, or an app that never had API tokens): use the built-in tokens.
-- **All old tokens can stop working**: still a second table with the same name. Ask the user before you rename theirs. In one forward migration rename Sanctum's table *and* its index `personal_access_tokens_expires_at_index` (SQLite and PostgreSQL keep index names after a table rename, so the new table's index clashes), then call `auth.CreateTokensTable`.
+- **All old tokens can stop working**: still a second table with the same name. Ask the user before you rename theirs. In one forward migration rename Sanctum's table *and* its index `personal_access_tokens_expires_at_index` (SQLite and PostgreSQL keep index names after a table rename, so the new table's index clashes), then call `auth.CreateTokensTable`. Tested on SQLite: the old rows stay.
 
 ### Keep Sanctum's tokens
 Accepts the tokens PHP issued, and PHP accepts the ones it issues. Tested both ways with Sanctum 4.5.
@@ -2467,7 +2467,7 @@ func User(r *web.Request) (*models.User, error) {
 	return &user, model.Update(r, &token, db.Values{"last_used_at": date.Now(r)})
 }
 
-// createToken()
+// createToken(); pass "*" for Sanctum's default, no abilities means none
 func Issue(ctx context.Context, user *models.User, name string, abilities ...string) (string, error) {
 	secret := str.Random(40)
 	plain := fmt.Sprintf("%s%08x", secret, crc32.ChecksumIEEE([]byte(secret)))
@@ -2594,7 +2594,7 @@ err := auth.SendResetLinkWith(r, form.Email, func(ctx context.Context, user *mod
 - `User` needs `func (u User) MailAddress() mail.Address`. Email is **queued** (worker must run); mailable `auth.ResetPasswordEmail{URL}`, view `auth::reset-password` (publish: `laravel vendor:publish auth reset-password` → `resources/views/vendor/auth/reset-password.html`, vars `.URL`, `.Minutes`).
 - Token storage: **default cache store**, not a table (see Parity notes). Use a shared store (`database`/`redis`) on multi-server.
 - Link: `/reset-password/{token}?email=...`. Token single-use, 60 min; resend throttle 60 s (silently skips). Bad token → validation error on `email`: "This password reset token is invalid." Reset logs out all devices.
-- No `Password::broker('admins')`, no status constants (`Password::RESET_LINK_SENT`), no `Password::defaults()` (password rules go on form structs; add `hash.Password`).
+- No `Password::broker('admins')`, no status constants (`Password::RESET_LINK_SENT`), `Password::defaults()` is `laravel.Options{Password: rule.Password.Min(12)}`, used by every `rule.Password` (add `hash.Password`).
 
 **Files:** `handlers/passwords/`, `routes/web.go`, `models/user.go` (`MailAddress`).
 **Gotchas:** keep the status message identical whether or not the user exists; test via `mailtest.New(client)` + `emails.Queued[auth.ResetPasswordEmail]()`.
@@ -3571,7 +3571,7 @@ Merged from each part. "source only" = exists in code but undocumented.
 - Implicit route-model binding in handler signature (explicit `model.FromRoute` only); auto-derived route names for non-resource routes
 - Invokable controllers, controller middleware / `HasMiddleware`, method injection
 - Middleware string aliases & `:param` syntax, `terminate()` (use `r.AfterResponse`), `$middlewarePriority`
-- `$request->input/all/only/except/has/filled/missing/merge/boolean/date/enum`, `$request->file()`, `hasFile`, `userAgent()`, `fullUrlIs()`
+- `$request->input/all/only/except/has/filled/missing/merge/boolean/date/enum`, `$request->file()`, `hasFile`, `fullUrlIs()`
 - Pipe-string rules, `Validator::make`, `after()`/`withValidator`/`prepareForValidation`/`passedValidation` (do it in the handler after `r.Validate`; return `web.Invalid(field, message)`), PHP lang validation files/`attributes()`, `required_if`/`_with`/`_without`/`_unless`/`accepted_if`/`prohibited_if`/`exclude*` rules (use `rule.When`), `Rule::enum`, `dimensions`, `active_url`, `mimetypes`, `in_array`, `prohibits`, `any_of`, `Password::uncompromised`
 - API Resources (`JsonResource`, `ResourceCollection`, `whenLoaded`, `additional`), response macros, `redirect()->away()/action()`
 - Error-type `report()`/`render()`/`context()` methods, `reportable`/`renderable` registries, `abort_if`/`abort_unless`, `ShouldntReport`
@@ -3612,7 +3612,7 @@ Merged from each part. "source only" = exists in code but undocumented.
 - Sanctum's own token format and table in the built-in API tokens (see [API tokens](#api-tokens-sanctum--docs-api-authenticationmd)); Fortify's two-factor columns
 - Passport / OAuth server
 - `Gate::define`, `Gate::before`/`after` (global), policy registration/discovery, `can:` route middleware, `@can` without `ViewFuncs` registration
-- `Password::broker()` (multiple brokers), password status constants, `Password::defaults()`, `password_reset_tokens` table
+- `Password::broker()` (multiple brokers), password status constants, `password_reset_tokens` table
 - `Registered` event auto-sending verification
 - Socialite OAuth1 (Twitter), `->stateless()`
 - Argon2 / argon2id hashing driver
