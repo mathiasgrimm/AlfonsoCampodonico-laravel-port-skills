@@ -2600,7 +2600,7 @@ Semantic notes:
 
 Evidence: `go:src/session/session.go` `UserIDKey`, `payload`, `go:src/middleware/session.go` `cookiePayload`, `go:src/auth/guard.go` `rememberCookie`, `fingerprintKey`, `remembered`, `go:src/cookie/cookie.go` `Encrypt`, `Decrypt`; `rust:crate/laravel-rust-http/src/auth/mod.rs` `INTENDED`, `Id`, `SESSION_KEY`; `.../auth/guard.rs` `COOKIE`, `Stored`, `Remembered`; `.../session/mod.rs` `start`, `previous_url`, `USER_ID_KEY`; `.../session/middleware.rs` `CookiePayload`, `decode`, `encode`; `.../cookie/mod.rs` `pull`, `forget`; `rust:crate/laravel-rust-core/src/crypt/hmac.rs`.
 
-Result: the encrypted cookies decrypt on both sides (same crypto), but the decoded session is unreadable (shape) and the remember cookie fails `serde`/`json.Unmarshal` on the `id` type, so the user is treated as a guest and the cookie is forgotten. Nothing breaks; everyone logs in again (run). With a `String` or UUID id the two remember cookies have the same shape, so they may log users back in (read, not run); the session payload still differs.
+Result: the encrypted cookies decrypt on both sides (same crypto), but the decoded session is unreadable (shape) and the remember cookie fails `serde`/`json.Unmarshal` on the `id` type, so the user is treated as a guest. Nothing breaks; everyone logs in again (run). Only Rust also deletes the cookie, so after a switch back Go's users who opened the Rust app have lost theirs, and Rust's users still have it (run). With a `String` or UUID id the two remember cookies have the same shape, so they may log users back in (read, not run); the session payload still differs.
 
 ### 1.4 Stateless auth (API tokens) and optional auth on public routes
 
