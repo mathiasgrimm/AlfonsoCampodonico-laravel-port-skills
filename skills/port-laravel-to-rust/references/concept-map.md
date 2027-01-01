@@ -2848,7 +2848,7 @@ let sql = db::table("users").filter(col("votes").gt(100)).to_sql()?; sql.text();
 db::raw!(AssertSqlSafe(format!("{function}(created_at)")))   // use laravel::db::AssertSqlSafe;
 fn published(query: db::Builder) -> db::Builder { query.filter(..) }   // reusable clause fns
 ```
-- **Gotchas:** queries are values (clone/store); nothing runs until `.await`. `count` → `u64`; `avg` → `Option<f64>`; `sum/min/max` → `Option<T>`. `like` = `ilike` on Postgres. `truncate` on a filtered query returns an error. On MySQL an `upsert` that conflicts on a unique index you didn't name fails. Table-level update/delete can't use joins/order/limit (model queries can). Raw `.desc()` instead of `DESC` in string. Parameter limits 65,535 (PG/MySQL) / 32,766 (SQLite) — chunk inserts.
+- **Gotchas:** queries are values (clone/store); nothing runs until `.await`. `count` → `u64`; `avg` → `Option<f64>`; `sum/min/max` → `Option<T>`. `like` = `ilike` on Postgres. `truncate` on a filtered query returns an error. On MySQL an `upsert` that conflicts on a unique index you didn't name fails. Table-level update/delete can't use joins/order/limit (model queries can). Raw `.desc()` instead of `DESC` in string. Parameter limits 65,535 (PG/MySQL) / 32,766 (SQLite): chunk inserts.
 - **NOT FOUND:** `dd()`/`dump()`/`toRawSql()` on builder NOT FOUND (only `to_sql`); `whereLike`-style named helpers beyond `like`; `chunkMap`/`eachById` NOT FOUND.
 
 ## Migrations & schema builder  (docs: migrations.md, schema.md)
@@ -4986,7 +4986,7 @@ Ecosystem packages, verified by grep of `docs/`, `src/`, `crates/`, `macros/` (h
 - Laravel Cloud build: `cargo build --release` + `npm ci && npm run build`; deploy: `example-app migrate --force`.
 - `cargo clean --dry-run` / `cargo clean --workspace` / `cargo clean --release` / `cargo clean` — artifact cleanup.
 - `rustup toolchain list` / `rustup toolchain remove <name>` — toolchain cleanup.
-- `node .agents/skills/writing-laravel-rust-apps/scripts/docs-path.mjs` — print installed docs path.
+- `node .agents/skills/writing-laravel-rust-apps/scripts/docs-path.mjs`: print installed docs path.
 - Packages: `cargo new --lib`; `cargo add laravel-rust --no-default-features`; `cargo add example-package`; `cargo add --path ../example-package`; `cargo add example-package --features pdf`; `cargo add --dev laravel-rust --no-default-features --features minijinja`; `npx vite build`; `cargo package --list`; `cargo publish`.
 - Built-in command names (`laravel list` in the app): `serve`, `list`, `help`, `key:generate`, `make:migration`, `migrate`, `migrate:fresh`, `migrate:status`, `db:seed`, `schema:dump`, `route:list`, `event:list`, `lang:publish`, `auth:prune-tokens`, `cache:clear`, `cache:prune`, `queue:work`/`clear`/`failed`/`flush`/`forget`/`pause`/`continue`/`restart`/`retry`/`retry-batch`/`prune-batches`, `schedule:run`/`work`/`list`/`interrupt`/`clear-cache`, `reverb:start`, `feature:purge`, `search:import`/`index`/`flush`/`delete-index`, `workflow:list`/`show`/`cancel`/`retry`/`recover`/`prune`.
 
