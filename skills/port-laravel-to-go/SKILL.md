@@ -33,7 +33,8 @@ where PHP threw, or service locators instead of `Services`.
   Users and API clients must not notice the swap.
 - **Keep the database.** Port migrations so the Go app produces the same schema, and
   confirm the Go models read the existing production data. Never plan a data rewrite
-  unless the user asks.
+  unless the user asks, and **never drop or recreate a table PHP made**. `migrate` fails
+  on a PHP database until you have done "Existing PHP databases" below.
 - **Keep the frontend.** The Inertia pages (React, Vue or Svelte) carry over, but:
   - **The server only speaks Inertia protocol v3** (`<script data-page="app"
     type="application/json">`). An app on `@inertiajs/*` v1 or v2 renders a **blank page
@@ -55,22 +56,19 @@ Two sources, in this order of authority:
 
 1. **The installed module.** A new app ships agent skills in `.agents/skills/`:
    `writing-laravel-go-apps`, `database-and-models`, `validation-and-input`,
-   `auth-and-authorization`, `queues-and-workflows`, `testing-laravel-go-apps` and
-   `inertia-frontend`. It also ships a locator script,
+   `auth-and-authorization`, `queues-and-workflows`, `testing-laravel-go-apps`,
+   `inertia-frontend`, `ai-sdk` and `upgrading-laravel-go`. It also ships a locator script,
    `.agents/skills/writing-laravel-go-apps/scripts/docs-path.sh`
    (`go list -m -f '{{.Dir}}/docs' go.laravel.com`). Read those skills once after
    scaffolding and use the installed docs for every API detail; the source is in the
    same module directory.
 2. **`references/concept-map.md`** in this skill: the PHP → Go index, built from
-   `go.laravel.com v0.1.0` (commit `e149f59`). It tells you *which* feature and doc to
+   `go.laravel.com v0.7.0`. It tells you *which* feature and doc to
    look at and what doesn't exist. When it disagrees with the installed docs or source,
    the installed version wins. Note the disagreement in your report.
 
-**Getting the module:** the framework repo may be private. The skeleton's `go.mod` can
-carry `replace go.laravel.com => ../go-framework`, which needs a framework checkout next
-to the app. Otherwise set `GOPRIVATE=go.laravel.com` with git credentials for GitHub,
-because `go.laravel.com` redirects to `github.com/laravel/go-framework`. Check
-`go list -m go.laravel.com` resolves before porting.
+**Getting the module:** `go list -m go.laravel.com` must resolve before you port. The
+module is public, and the skeleton's `go.mod` needs no `replace` line.
 
 ## Workflow
 
@@ -109,6 +107,9 @@ Common baseline blockers:
 When the PHP suite is thin, write characterisation tests in PHP first, run them green
 against the PHP app, then port them.
 
+An app on an older Laravel is recorded as it is. Upgrading the PHP app first is optional,
+and a project of its own: the baseline is the app that runs today.
+
 ### 2. Write the port plan
 
 Create `PORT_PLAN.md` next to the Go app (don't write into the PHP repo unless asked):
@@ -141,9 +142,10 @@ URLs), and `npm install`.
 
 **Database driver:** list `sqlite.Driver` or `mysql.Driver` in place of
 `postgres.Driver` in `bootstrap/app.go`, import `go.laravel.com/db/sqlite` or
-`go.laravel.com/db/mysql`, and run `go mod tidy`. The skeleton's `go.sum` lacks the
-SQLite driver (`modernc.org/*`, about 10 modules), so this step needs network: with
-`GOPROXY=off` it fails with `module lookup disabled`. Inside a macOS sandbox Go's TLS to
+`go.laravel.com/db/mysql`, and run `go mod tidy`; until then the build fails with
+`updates to go.mod needed`. Tidy needs network when the SQLite driver (`modernc.org/*`,
+about 10 modules) isn't in the module cache: with `GOPROXY=off` it fails with
+`module lookup disabled`. Inside a macOS sandbox Go's TLS to
 proxy.golang.org can fail (`x509: OSStatus -26276`); run it outside the sandbox, or pre-warm
 `GOMODCACHE` with `go mod download modernc.org/sqlite`. Then set `DATABASE_URL`:
 - SQLite: `sqlite:storage/database.sqlite` (relative to the app), or
@@ -156,8 +158,8 @@ parity. The concept map's "Skeleton contents to strip" lists them: example
 routes, handlers, events, listeners, jobs, pages, schedules and tests. Check the
 skeleton's shared Inertia props for keys that collide with the PHP app's page props.
 Two routes don't come from route files:
-- `ANY /storage/{fallback...}` and `ANY /storage/private/local/{fallback...}` are mounted
-  for every local disk with a `Mount`. Drop the ones PHP doesn't have in `Options.Configure`:
+- `GET|HEAD|PUT /storage/{path...}` and `/storage/private/local/{path...}` are mounted
+  for every local disk with a `Mount`. PHP's are `storage/{path}`, for the `local` disk. Drop the ones PHP doesn't have in `Options.Configure`:
   ```go
   Configure: func(cfg *config.Config, env *config.Env) {
       for name, d := range cfg.Filesystems.Disks {
@@ -188,20 +190,20 @@ Each step should build (`go build ./...`, `go vet ./...`) before the next one st
 2. **Migrations**: one Go migration (`db.Migration{Name, Run}`) per PHP migration,
    registered in `migrations.All`. Keep the same tables, columns, types, indexes and
    foreign keys. Migrations are **forward-only**, so drop PHP's `down()` bodies.
-   - **The `migrations` table is identical to PHP's.** If you keep the PHP filenames as
-     migration names, an existing database treats them as already run. That's what you
-     want for app tables, and a trap for framework tables (next point).
+   - **The `migrations` table is identical to PHP's.** Keep the PHP filenames as
+     migration names, and an existing database treats them as already run.
    - **Framework-owned tables differ:**
      - `cache`, `sessions`, `jobs` and `job_batches` use timestamp columns where PHP
        uses integer epochs.
      - `failed_jobs` uses `job_id`/`error`.
      - There's an extra `job_batch_jobs`, and no `password_reset_tokens` or
        `notifications` table.
-     - The skeleton's migration names equal Laravel's defaults, so on an existing PHP
-       database they count as already run. Write a forward migration that drops and
-       recreates the framework tables the app uses with DB-backed drivers.
+     - On a PHP database the skeleton's sessions, cache and jobs migrations are **not**
+       skipped (their names differ from PHP's) and `migrate` fails on the existing
+       tables. See "Existing PHP databases" below.
      - Apps on file, array, memory or sync drivers can instead keep their own PHP
-       framework-table migrations and skip the skeleton's.
+       framework-table migrations and skip the skeleton's. Failed jobs still go to the
+       database on these drivers, unless you set `cfg.Queue.Failed.Discard`.
    - **Diff the schema** with sorted `PRAGMA table_info`/`index_list`/
      `foreign_key_list` per table on SQLite (or `information_schema`), not raw
      `.schema` text, which is full of cosmetic noise.
@@ -215,8 +217,8 @@ Each step should build (`go build ./...`, `go vet ./...`) before the next one st
    `client.Create[M](f, states...)` are `func(*M)`; the factory definition's own states
    take `(*factory.Faker, *M)`. Creating a parent inside a state fails with
    `db: a nested transaction…`: create parents first, then set the foreign key in a state.
-   PHP's `->for()`, `->has()` and `->hasAttached()` become "create parent, create child,
-   insert join rows".
+   PHP's `->for()`, `->has()` and `->hasAttached()` are `.For(..)`, `.Has(n, ..)` and
+   `.Attach(..)`.
 5. **Services**: classes with configuration or external clients → fields on the app's
    `Services` struct, built in `services.New`, read with `services.From(ctx)`.
    Stateless domain logic → plain functions taking `ctx`.
@@ -231,9 +233,9 @@ Each step should build (`go build ./...`, `go vet ./...`) before the next one st
    `handlers/<resource>` with `Index`, `Show`, `Create`, `Store`, `Edit`, `Update` and
    `Destroy`. Keep every URI, method, route name (`.Name(..)`; resources are named
    automatically) and middleware. Bind models explicitly in the handler
-   (`model.FromRoute[T](r, "post")`).
+   (`model.FromRoute[T](r)`).
 9. **Middleware**: struct values, not string aliases. PHP `terminate()` →
-   `r.OnFinish`.
+   `r.AfterResponse` (not `laravel.OnFinish`, which runs before the response is sent).
 10. **Views**: Inertia pages copy across; Blade → framework templates.
 11. **Jobs, events, listeners, mail, notifications, broadcasting**, each registered.
 12. **Console commands and schedule**.
@@ -246,8 +248,8 @@ Each step should build (`go build ./...`, `go vet ./...`) before the next one st
 - `go build ./...`, `go vet ./...` and `go test ./...` green.
 - **Route parity**: `go run . route:list --json` (or `laravel route:list --json`)
   against `php artisan route:list --json`. The Go list shows `GET|HEAD /up` first. It
-  also shows `/broadcasting/auth`, `/_workflow/resume` and the storage mount when those
-  features are on. The PHP list has package routes (Inertia devtools, `storage/{path}`,
+  also shows `/broadcasting/auth`, `/_workflow/resume`, the storage mounts and
+  `GET /api/{fallback...}` when those features are on. The PHP list has package routes (Inertia devtools, `storage/{path}`,
   `/mcp`).
 - **Schema parity**: the diff from step 4.2.
 - **Inertia pages**: compare the `data-page` JSON per page.
@@ -297,13 +299,15 @@ because it builds.
 The framework encodes with `encoding/json/v2`. Compared with PHP's `json_encode`:
 - **Escaping:** Go writes `/` and non-ASCII raw, where PHP writes `\/` and `\uXXXX`
   unless the app sets `JSON_UNESCAPED_*` flags. Go also doesn't HTML-escape `<>&`. To
-  match PHP, use a small PHP-style encoder for the affected responses, or decide
+  match PHP, rewrite the finished JSON in one middleware: replace `/` with `\/` and
+  non-ASCII with `\uXXXX`. Both only occur inside strings, so that is safe. Or decide
   explicitly to change it.
 - **Nil slices encode as `[]`** under v2 (PHP's empty array is `[]` too). Check maps
   and any `omitempty`/`omitzero` fields against PHP, which keeps `null` keys unless a
   Resource used `when()`/`whenLoaded()`.
 - **Map key order isn't PHP's insertion order.** Use structs, whose field order is
-  stable, for every response body.
+  stable, for every response body. The framework's own 422 body is a map: `message` and
+  `errors` swap places at random.
 - **Exact bytes:** there's no `web.Raw`. When you encode the body yourself (a PHP-style
   encoder, pretty-printed bodies), return
   `&web.Response{Status: s, Header: http.Header{"Content-Type": {"application/json"}}, Body: b}`.
@@ -313,24 +317,58 @@ The framework encodes with `encoding/json/v2`. Compared with PHP's `json_encode`
 - **Timestamps** serialise as RFC 3339 (`2026-12-02T00:47:05Z`), not Carbon's
   `2026-12-02T00:47:05.000000Z`. Format explicitly wherever clients see dates.
 - **API Resources don't exist.** Use response structs. Keys PHP drops with
-  `when()`/`whenLoaded()` must be omitted, not `null`.
+  `when()`/`whenLoaded()` must be omitted, not `null`. A paginated
+  `Resource::collection()` has `data`, `links` and `meta`, not the paginator's own
+  shape: build it by hand (see "Parity traps" in the map).
 - **Error bodies:** the framework's 401, 403 and 422 JSON follows Laravel's shape. Read
   the PHP exception handler (`renderable`s) for custom shapes, such as
   `{"errors": {...}}`, and pretty-printed or empty-message bodies, and reproduce each
-  one.
+  one. PHP pretty-prints its default 403, 404, 405 and 500 bodies; 401 and 422 are
+  compact. Hook `web.Errors{Respond: ...}` to match.
 - **Requests without `Accept: application/json`:** PHP redirects (302) on validation
   errors and can 500 on `Route [login] not defined`. Decide what Go does, and note it.
+
+## Existing PHP databases
+
+**Do this before the first `migrate` on a database PHP made.** The Go app records its
+migrations in PHP's `migrations` table, by name. Your ported migrations keep PHP's names
+and count as run. The skeleton's `create_sessions_table`, `create_cache_table` and
+`create_jobs_table` don't, so they run, and `migrate` stops with
+`table "sessions" already exists`. Dropping PHP's tables to get past that loses data and
+the way back to PHP.
+
+Give the Go app's framework tables names of their own instead (`go_sessions`, `go_cache`,
+`go_jobs`, ...). The `configure` function and the steps are in "Existing PHP database" in
+the concept map. In short: set the names, keep the skeleton's migrations, check
+`migrate:status`, run `migrate --force` on a copy, and compare PHP's tables before and
+after. Tested on SQLite with a Laravel 13.50.0 database: PHP's tables stayed identical and
+PHP kept working on them. MySQL and PostgreSQL were not tested.
+
+## Live Sanctum tokens
+
+The framework has API tokens of its own, and they don't accept Sanctum's: another format,
+other columns, the same table name `personal_access_tokens`.
+- **Clients hold tokens from PHP:** keep PHP's table and read it with a custom guard. Leave
+  `m.Tokens` off, and don't register `auth.CreateTokensTable`, which fails on that table.
+  The guard is in "API tokens (Sanctum)" in the concept map. It was tested both ways: Go
+  accepts PHP's tokens, and PHP accepts the ones Go issues.
+- **No Sanctum table in the database:** use the built-in tokens.
+- **Clients can all get new tokens:** the old table still has the name. The map says how
+  to move it aside. That table is the user's, so ask first.
 
 ## What survives the cutover
 
 With the same `APP_KEY`:
-- **Compatible:** encrypted cookies, `crypt` payloads and encrypted columns, and bcrypt
-  `$2y$` password hashes.
+- **Compatible** (tested with data a Laravel 13.50.0 app wrote): bcrypt `$2y$` password
+  hashes and columns with an `encrypted` cast, both ways, and Sanctum tokens through the
+  guard above. Values from `Crypt::encrypt()` decrypt to PHP-serialized text; only
+  `encryptString()` and casts give plain text.
 - **Not compatible:**
   - Session payloads: every user logs out once, and forms open during the switch get
-    a 419.
+    a 403.
   - Cache values: flush or namespace them.
-  - Queue payloads: drain the PHP queues before switching workers.
+  - Queue payloads: drain the PHP queues before switching workers. A Go worker sends a
+    PHP job straight to the failed jobs, which is one more reason for separate tables.
   - Remember-me cookies and password-reset tokens.
   - Argon2 hashes can't be read. Plan a rehash on next login, or keep a PHP verifier.
 - **Polymorphic rows:** Go stores the Go type name. Give each morph type a
@@ -344,29 +382,40 @@ With the same `APP_KEY`:
 Verified against the framework docs and source; details are in the concept map.
 - **Named routes are opt-in** (`.Name("posts.show")`); resources are named
   automatically. Keep every PHP route name so `route('…')` call sites map one to one.
-- **PHP validates before it looks anything up.** A `FormRequest` runs before the
-  controller body, so `PUT /posts/missing` with an invalid body is a **422**, not a 404,
-  and someone else's post is a 403 only once validation passed. Ported handlers naturally
-  load the model first. Keep PHP's order: validate, then `firstOrFail`, then authorize.
-  Rules that query the database (`unique` with `ignore`) also run before the 404.
+- **Order of checks.** PHP's depends on how the record is loaded:
+  - **Implicit binding** (`update(UpdatePost $request, Post $post)`): auth, then the
+    lookup, then `authorize()` and the rules, then the controller body. `PUT /posts/missing`
+    with an invalid body is a **404**.
+  - **`findOrFail` in the controller body:** the `FormRequest` runs first, so the same
+    request is a **422**, and someone else's post is a 403 only once validation passed.
+
+  Write the handler in the same order as the PHP route. Rules that query the database
+  (`unique` with `ignore`) run where the rules run.
+- **CSRF failures are a 403**, with the header `X-CSRF-Error: token-mismatch`, not PHP's
+  419. Change frontend code that checks for 419.
+- **Fallback routes** answer `GET` and `HEAD` only, in PHP too, but PHP then gives other
+  methods a 405 where Go gives a 404. PHP's web fallback also answers unknown `/api/...`
+  paths; Go has its own JSON 404 there unless `routes/api.go` has a `route.Fallback`.
 - **405 wording:** the framework renders `{"message":"Method Not Allowed"}`. Laravel 9
   says "The PATCH method is not supported for this route. Supported methods: …", Laravel
   10+ says "…for route …". Reproduce it in `Errors.Render` from the error's `Allow`
   header.
 - **Validation wording by Laravel version:** the framework uses Laravel 10+ messages
-  ("The :attribute field must be a string."). Apps on Laravel 9 or earlier, or with
-  `lang/` overrides, differ. There are no pipe-string rules, no
+  ("The :attribute field must be a string."). Apps on Laravel 9 or earlier differ.
+  `lang/` overrides move to one JSON file per language, keyed by the English text (see
+  "Localization" in the map). There are no pipe-string rules, no
   `prepareForValidation`/`after` hooks, and no `required_if`/`exclude*` family; use
   `rule.When` instead. For strict API parity, budget a small hand-written validator
   that reproduces the PHP rules' order, bail behaviour and messages.
 - **Models:** soft deletes are only a schema column helper. Every place PHP filtered
   trashed rows implicitly becomes an explicit `deleted_at IS NULL`: plain queries,
   eager loads, `whereHas`, relation queries and route binding. `restore` and
-  `forceDelete` become plain updates and deletes. There's no automatic LIKE escaping,
-  so build `'%'.$x.'%'` the same way PHP did. There's no `firstOrNew`, `firstOr`,
-  `syncWithoutDetaching`, `saveMany` or `withDefault`: check, then write, inside a
-  transaction.
-- **Auth:** one guard, with no Sanctum, Passport or `password.confirm`. There's no
+  `forceDelete` become plain updates and deletes. `WhereLike` doesn't escape the
+  pattern, like PHP's `where(.., 'like', ..)`; `WhereContains` does. There's no
+  `firstOrNew`, `firstOr` or `withDefault`: check, then write, inside a
+  transaction. `saveMany` is `model.CreateManyRelated`.
+- **Auth:** one session guard, plus request guards. Two-factor login, password
+  confirmation (`auth.RequirePassword`) and API tokens are built in. There's no Passport, no
   `Gate::define`, no global before/after, and no `can:` middleware; policies are
   `auth.Ability`.
   - Bearer or custom tokens: check `authentication.md` for request authentication.
@@ -374,30 +423,31 @@ Verified against the framework docs and source; details are in the concept map.
   - Check whether a "JWT" is really standard JWT before reaching for a library.
     Hand-rolled PHP formats need byte-exact Go code, quirks included.
   - **Optional auth on public routes** (show `favorited` when a token is present):
-    `auth.Via` returns 401 for a nil user, and `auth.User[T](ctx)` panics when no guard
-    ran. Add one middleware to the API stack that resolves the token and stores the user
-    under its own context key. Protected routes then use
-    `auth.Via(func(r) (*User, error) { return fromCtx(r), nil })`, so their 401s stay
-    framework-rendered. `ActingAs` bypasses that middleware, so tests send real tokens.
+    `auth.Via(guard).Optional()`. `r.User` is nil for guests.
 - **Generators:** only `make:command`, `make:job` and `make:migration`. Write
   everything else by hand.
-- **Queues:** there are no unique jobs, no job middleware (`WithoutOverlapping`,
-  `RateLimited`, `ThrottlesExceptions`) and no `ShouldBeEncrypted`. Use cache locks or
-  a gap decision.
+- **Queues:** `ShouldBeUnique` is `queue.Options{UniqueFor: ...}`. You can write job
+  middleware, but PHP's `WithoutOverlapping`, `RateLimited` and `ThrottlesExceptions`
+  aren't there, nor is `ShouldBeEncrypted`. Use cache locks or a gap decision.
 - **Mail:** there's no SMTP, sendmail, Mailgun or Postmark transport and no Markdown
   mail. Check `mail.md` for what ships and decide for the others.
 - **Notifications:** there are no database or broadcast channels and no
   `notifications` table.
-- **No MCP or `laravel/ai` support:** hand-write it, proxy it to PHP, or drop it. Port
-  the tool's logic into plain functions either way, so it stays tested.
+- **No MCP server:** hand-write it, proxy it to PHP, or drop it. Port the tool's logic
+  into plain functions either way, so it stays tested. `laravel/ai` agents do port, to
+  `go.laravel.com/ai`.
 - **Root view and titles:** the Blade root becomes the skeleton's `app.html`.
   Static titles can move server-side (`head.md`); titles that react to page state stay
   on the client.
-- **Login throttling** is a token bucket; PHP's `RateLimiter` is a fixed window. Keep
-  PHP's user-facing message and note the difference.
+- **Login throttling is on by default** in `auth.Attempt`: 5 tries a minute per login and
+  IP address, then a 429. Don't port PHP's own limiter next to it, or both count. It is a
+  token bucket; PHP's `RateLimiter` is a fixed window. Keep PHP's user-facing message and
+  note the difference.
+- **Maintenance mode** (`down`/`up`) doesn't exist. Use the proxy or load balancer.
 - **Service provider `boot()` defaults** (`Date::use`, `Password::defaults`,
   `DB::prohibitDestructiveCommands`, `Model::shouldBeStrict`): list each in the plan as
-  dropped or replaced.
+  dropped or replaced. `Password::defaults` is the `Password` option in
+  `bootstrap/app.go`.
 
 ## Translation habits that matter
 
@@ -416,7 +466,7 @@ Verified against the framework docs and source; details are in the concept map.
 
 ## Reference files
 
-- `references/concept-map.md` (about 3.5k lines): PHP → Go for every feature area, with
+- `references/concept-map.md` (about 3.8k lines): PHP → Go for every feature area, with
   file locations, gotchas, doc pointers, parity notes, the "Not available" and
   "Go-only" lists, commands, and the skeleton strip list. Read "Global truths", then
   the table of contents, then only the sections you need. "NOT FOUND" items were
