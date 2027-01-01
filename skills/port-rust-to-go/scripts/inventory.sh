@@ -125,7 +125,7 @@ find resources/views -type f 2>/dev/null | sed 's/^/- view: /'
 
 section "Non-framework dependencies (each needs an equivalent on the other side)"
 if [ "$FW" = go ]; then
-  awk '/\/\/[ \t]*indirect(;|[ \t]*$)/{next} /^require[ \t]*\(/{f=1;next} f&&/^\)/{f=0} f{print "- " $1 " " $2} /^require[ \t]+[^( \t]/{print "- " $2 " " $3}' go.mod | grep -v 'go.laravel.com'
+  awk '/\/\/[ \t]*indirect[ \t]*(;.*)?$/{next} /^require[ \t]*\(/{f=1;next} f&&/^\)/{f=0} f&&NF&&$1!~/^\/\//{print "- " $1 " " $2} /^require[ \t]+[^( \t]/{print "- " $2 " " $3}' go.mod | grep -v 'go.laravel.com'
 else
   awk '/^\[dependencies\]/{f=1;next} /^\[/{f=0} f&&NF{print "- " $0}' Cargo.toml | grep -v 'laravel-rust'
 fi
