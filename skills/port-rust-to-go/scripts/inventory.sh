@@ -4,6 +4,7 @@
 # Detects the framework from go.mod (go.laravel.com) or Cargo.toml (laravel-rust).
 set -uo pipefail
 
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)  # before the cd below: $0 may be relative
 ROOT="${1:-.}"
 cd "$ROOT" || { echo "no such directory: $ROOT" >&2; exit 1; }
 
@@ -32,7 +33,7 @@ echo "Generated $(date -u +%Y-%m-%dT%H:%MZ)."
 
 section "Framework version"
 if [ "$FW" = go ]; then
-  grep -E '^(go |\s*go\.laravel\.com|replace)' go.mod | sed 's/^/- /'
+  grep -E '^(go |(require )?\s*go\.laravel\.com|replace)' go.mod | sed 's/^/- /'
   command -v go >/dev/null && go list -m -f '- resolved: {{.Path}} {{.Version}} {{.Dir}}' go.laravel.com 2>/dev/null
 else
   grep -E 'laravel-rust' Cargo.toml | sed 's/^/- /'
@@ -53,7 +54,7 @@ echo "From \`$cmd\` (builds the app; slow the first time):"
 echo
 routes_file=$(mktemp 2>/dev/null || echo "${TMPDIR:-.}/routes.$$.json")
 if $cmd > "$routes_file" 2>/dev/null && [ -s "$routes_file" ]; then
-  python3 -I "$(dirname "$0")/parity/routes.py" table "$routes_file" || echo "_route:list did not return JSON; read the route files_"
+  python3 -I "$HERE/parity/routes.py" table "$routes_file" || echo "_route:list did not return JSON; read the route files_"
   echo
   echo "Raw JSON kept for the route diff in step 5: copy it before it's gone (\`$cmd > source-routes.json\`)."
 else
@@ -124,7 +125,7 @@ find resources/views -type f 2>/dev/null | sed 's/^/- view: /'
 
 section "Non-framework dependencies (each needs an equivalent on the other side)"
 if [ "$FW" = go ]; then
-  awk '/^require \(/{f=1;next} f&&/^\)/{f=0} f&&!/indirect/{print "- " $1 " " $2}' go.mod | grep -v 'go.laravel.com'
+  awk '/^require \(/{f=1;next} f&&/^\)/{f=0} f&&!/indirect/{print "- " $1 " " $2} /^require [^(]/&&!/indirect/{print "- " $2 " " $3}' go.mod | grep -v 'go.laravel.com'
 else
   awk '/^\[dependencies\]/{f=1;next} /^\[/{f=0} f&&NF{print "- " $0}' Cargo.toml | grep -v 'laravel-rust'
 fi
