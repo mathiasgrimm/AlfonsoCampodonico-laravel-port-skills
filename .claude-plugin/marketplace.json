@@ -11,7 +11,7 @@
       "name": "laravel-port-skills",
       "source": "./",
       "description": "Port apps between Laravel PHP, Laravel for Go and Laravel for Rust: inventory, port plan, idiomatic re-expression, and proof of behaviour parity.",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "category": "development",
       "tags": [
         "laravel",

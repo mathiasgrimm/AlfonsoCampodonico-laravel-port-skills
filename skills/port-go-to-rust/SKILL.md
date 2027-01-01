@@ -36,8 +36,9 @@ parameters threaded through every function, `.unwrap()` where Go returned an err
 - **Behaviour parity beats code parity.** Same routes, status codes, JSON bytes,
   validation messages, schema and queue semantics. Clients must not notice the swap.
 - **Keep the database.** The Rust app must run against the Go app's production database
-  unchanged. Read the map's data section before porting migrations: the frameworks own
-  different internal tables and write some column formats differently.
+  unchanged. Never drop, recreate or rewrite a table or a row to make the port fit. Where
+  stored data has to change, it's the user's decision, tried on a copy first. Read the
+  map's data section before porting migrations.
 - **Keep the frontend.** Both servers speak Inertia v3 and the same page object, so
   `resources/js`, `resources/css`, `package.json` and `vite.config.ts` carry over as long
   as handlers emit the same prop keys and model JSON. Server templates
@@ -48,15 +49,15 @@ parameters threaded through every function, `.unwrap()` where Go returned an err
 
 ## Finding the frameworks
 
-- **Rust (target):** after scaffolding, `.agents/skills/writing-laravel-rust-apps/scripts/docs-path.sh`
+- **Rust (target):** after scaffolding, `node .agents/skills/writing-laravel-rust-apps/scripts/docs-path.mjs`
   prints the docs of the exact `laravel-rust` version in `Cargo.lock`; the crate source
   sits next to it in the cargo registry. The app's `.agents/skills/` hold the framework's
   own agent skills: read them once.
 - **Go (source):** `go list -m -f '{{.Dir}}' go.laravel.com` in the Go app gives the
   installed module, with `docs/` inside. The Go app's `.agents/skills/` explain its
   conventions.
-- **`references/go-rust-map.md`** in this skill: built from `go.laravel.com` v0.1.0
-  (commit e149f59) and `laravel-rust` 0.1.4. Installed docs win when they disagree; note
+- **`references/go-rust-map.md`** in this skill: checked against `go.laravel.com` v0.7.0
+  and `laravel-rust` 0.7.0. Installed docs win when they disagree; note
   the disagreement in your report.
 
 ## Workflow
@@ -77,6 +78,16 @@ the frontend, and non-framework Go modules (each needs a Rust crate or a rewrite
 migrated scratch database (sorted `PRAGMA table_info`/`index_list`/`foreign_key_list`
 per table on SQLite, `information_schema` elsewhere).
 
+An app on an older framework version is recorded as it is. Upgrading Go first is optional and a
+project of its own, because an upgrade can change the behaviour that has to stay; the baseline
+is the app that runs today. The map describes 0.7.0, so check an older app's calls against its
+own docs and its framework's `docs/upgrade.md`.
+Two old behaviours are in the data. Before 0.6 a few models had another default table
+name (`feedbacks`, `mediums`): name the table on the target's model. Before 0.3, generated ULIDs
+were uppercase, and such rows stay after an upgrade. Look at the stored keys: a Rust `Ulid` is
+bound in lowercase, so on PostgreSQL and SQLite it doesn't find an uppercase key. Keep that
+column a `String` in Rust; lowercasing the keys is the user's decision, on a copy first.
+
 ### 2. Write the port plan
 
 `PORT_PLAN.md` next to the Rust app:
@@ -96,9 +107,11 @@ has blockers.
 ### 3. Scaffold
 
 `laravel new <app> --rust`, or clone `github.com/laravel/rust`, delete `.git`, and run
-every `laravel <cmd>` as `cargo run -- <cmd>`. Copy `APP_KEY` and `APP_URL` from the Go
-app's environment (same key = encrypted data and cookies keep working; check the map).
-Pick the database feature in `Cargo.toml` to match the Go driver.
+every `laravel <cmd>` as `cargo run -- <cmd>`. Copy `APP_KEY`, `APP_PREVIOUS_KEYS`,
+`APP_CIPHER` and `APP_URL` from the Go app's environment (same key = encrypted data and
+signed links keep working; check the map). Pick the database feature in `Cargo.toml` to
+match the Go driver, and set `DB_CONNECTION`, which Go apps usually don't have, to the
+connection's name in `src/config/database.rs`.
 
 **Strip the skeleton's examples** (routes, handlers, pages, jobs, tests) before porting,
 or they pollute route and schema parity.
@@ -113,37 +126,47 @@ Each step compiles (`cargo build`, `cargo clippy`) before the next.
 
 1. **Config**: Go `config.Config` fields and `Options.Configure` → typed config sections.
 2. **Migrations**: one Rust migration per Go `db.Migration`, same names, same tables,
-   columns, indexes and foreign keys. Both are forward-only. Check the map's data section
-   for whether existing migration rows are recognised and for framework-owned tables.
+   columns, indexes and foreign keys. Both are forward-only. The framework's own
+   tables have the same schema and the two skeletons name those migrations alike, so a Go
+   database needs nothing new, AI tables aside, as long as every name that Go already ran
+   exists in Rust. If the Go app renamed one of those tables, follow "Configured table names" in the map.
+   On a copy of the production database, `migrate:status` must show nothing
+   pending, except a new AI migration.
 3. **Models**: Go structs with `model:` tags → `#[model]` structs. Nullable pointer
    fields → `Option<T>`. JSON tags → serde attributes with the **same keys**.
 4. **Factories and seeders.**
 5. **Services**: fields on Go's `Services` struct → container bindings resolved with
    `Inject<T>`; plain functions taking `ctx` → plain functions (context is implicit).
 6. **Auth and policies**: `auth.Via`, guards, `auth.Ability` → the Rust guard,
-   middleware and `#[policy]`. Port token lookups byte for byte so live tokens survive.
+   middleware and `#[policy]`. Built-in API tokens work on both sides. Port a
+   token lookup of your own byte for byte, so live tokens survive (an app that came from PHP
+   may have a guard for Sanctum's table: port it, and leave the built-in tokens off). Login
+   throttling is on by default on both sides: port the limit, not a second limiter.
 7. **Validation**: `Rules()` input structs → `#[validate]` structs. Messages must stay
    byte-identical; check the map for wording and rule-order differences.
 8. **Handlers and routes**: one Rust handler module per Go handler package. Same URI,
    method and middleware. Go route names have no Rust equivalent: keep them in the plan
-   and convert every `route.URL("name", ..)` call site to `route!(handler, ..)`.
+   and convert every `urls.Route(r, "name", ..)` call site to `route!(handler, ..)`.
 9. **Middleware**, **jobs, events, listeners, mail, notifications, broadcasting**,
    **console commands and schedule**: Go registers each in a slice; Rust registers
-   through macros or `src/app.rs`. An unregistered job or listener is a silent parity
-   bug on both sides: check every Go slice entry has its Rust registration.
-10. **Tests**: port `go test` tests to `#[laravel::test]`, same assertions.
+   through macros or `src/app.rs`. A missing listener is a silent parity bug on both
+   sides: check every Go slice entry has its Rust registration.
+10. **Tests**: port `go test` tests to `#[laravel::test]`, same assertions. Go's client
+    keeps cookies and follows redirects; Rust's does neither unless you ask.
 
 ### 5. Prove parity
 
 - `cargo build`, `cargo clippy`, `cargo test` green.
 - **Route parity**: `cargo run -- route:list --json > port-routes.json`, then
-  `python3 -I scripts/parity/routes.py diff source-routes.json port-routes.json --ignore '^/(up$|_workflow)'`.
-  Go lists `/up` and names; Rust lists `/_workflow/resume` and no names, so expect
-  `NAME` lines and read the middleware lines.
+  `python3 -I scripts/parity/routes.py diff source-routes.json port-routes.json --ignore '^/(up$|_workflow|storage)'`.
+  Go lists names, `/up` and the disks' `/storage` mounts, and its own `/api/{fallback}` next
+  to yours (one `MISSING` line). Rust serves `/up` and the mounts without listing them: test them
+  with a request. Expect `NAME` lines and read the middleware lines: `RequestGuard` is
+  `AuthenticateVia`, `ValidateCSRFToken` is `PreventRequestForgery`, and `Session` has no twin.
 - **Schema parity**: the same dump on a fresh Rust-migrated database, diffed against
   the Go baseline.
 - **Behaviour parity**: every Go test has a Rust counterpart.
-- **Mutation check**: `python3 -I scripts/parity/mutate.py mutants.json -- cargo test --quiet`.
+- **Mutation check**: `python3 -I scripts/parity/mutate.py mutants.json -- cargo test --no-fail-fast --quiet`.
   5–10 mutants that each break one behaviour; all must be `KILLED`. `NO-BUILD` is not a
   survivor, rewrite it. `UNCLEAR` means the command failed, but its output
   doesn't show that a test did: read what it prints.
@@ -152,14 +175,19 @@ Each step compiles (`cargo build`, `cargo clippy`) before the next.
   1. Make a parity dir with `fixture.sqlite` (production-like data), `requests.json`
      (every endpoint, error paths, signed in and anonymous, Unicode and HTML in inputs)
      and `tokens.json` (tokens issued by the **Go** app, used on both sides).
+     Only the default database is redirected. Point any other connection, a tenancy
+     switch, file disks and outside services at a copy or a fake first, on both sides, or
+     leave those requests out. An app on PostgreSQL or MySQL needs the SQLite driver for
+     this: add it in a copy of the app.
   2. Go: copy `scripts/parity/replay_test.go` to the Go app's `tests/parity/` and run
      `PARITY_DIR=... PARITY_APP_KEY=... go test ./tests/parity -run Replay -count=1` → `go.json`.
   3. Rust: copy `scripts/parity/replay_test.rs` to `tests/parity.rs` and run
      `PARITY_DIR=... PARITY_APP_KEY=... cargo test --test parity` → `rust.json`.
-     App-specific env goes in `PARITY_GO_ENV` / `PARITY_RUST_ENV` (`K=V,K=V`).
+     Copy both templates unchanged. App-specific env goes in `PARITY_GO_ENV` / `PARITY_RUST_ENV` (`K=V,K=V`).
      Each run copies `fixture.sqlite` fresh, so reruns are stable.
   4. `python3 -I scripts/parity/compare.py go.json rust.json --mask ...` until it
-     reports 0. Mask only volatile values (issued tokens, "now" timestamps) and check
+     reports 0. Mask only volatile values (issued tokens, "now" timestamps; a pattern ends at its
+     first `=`, so write `.` for one) and check
      those separately: a Rust-issued token must work against the Go app, and the reverse.
 
 Report what passed, what didn't, and every open gap.
@@ -174,22 +202,28 @@ Verified against both frameworks; details and evidence are in `references/go-rus
   `#[command]` through `inventory`: a file without its `mod` line in `lib.rs` never
   registers, and a lib not named `app` needs `discover(env!("CARGO_CRATE_NAME"))`.
   Check every entry of each Go slice has a Rust counterpart that actually registers.
-- **JSON bytes change.** Go (json/v2, no options) writes `map[string]any` keys in random
-  order and whole floats as `1`; Rust (`serde_json` with `preserve_order`) writes
-  insertion order and `1.0`. Go untagged struct fields are PascalCase; serde defaults to
-  snake_case. Use structs with explicit renames for every body, and integer types for
+- **JSON bytes change.** Go sorts `map[string]any` keys and writes whole floats
+  as `1`; Rust (`serde_json` with `preserve_order`) writes
+  insertion order and `1.0`. `laravel::now()` encodes as `..+00:00[UTC]`: return a
+  `Timestamp` (`..Z`). Go untagged struct fields are PascalCase; serde defaults to
+  snake_case. A 422 body has `message` first in Rust, `errors` first in Go. Use structs with explicit renames for every body, and integer types for
   integral values.
 - **Missing models:** Go `Find`/`First` return a NotFound error (404
-  `{"message":"Not Found"}`); Rust `find` returns `None`, and route binding answers 404
-  "No query results for model `Post` with the key `42`." in every mode, model name and
-  key included. Reproduce Go's body in the error renderer if clients see it. Debug error
-  keys also differ (`error`/`trace` vs `error`/`file`/`line`/`causes`).
+  `{"message":"Not Found"}`). Rust `find` returns an `Option`, and `find_or_fail` answers
+  404 "No query results for model `Post` with the key `42`.", model name and key included.
+  Route binding says "Not Found" on both. Reproduce Go's body in the error renderer if
+  clients see it. Debug error keys also differ (`error`/`trace` vs
+  `error`/`file`/`line`/`causes`).
 - **Input is stricter in Rust.** A missing non-`Option` field is a 422 "The X field is
   required." (Go used the zero value); rules skip null only on `Option` fields; the
-  `Json<T>` extractor answers 415 on a non-JSON `Content-Type`; validated inputs must
+  `Json<T>` extractor answers 415 on a non-JSON `Content-Type`; a missing or unreadable
+  query parameter is a 400 unless it has a default or is an `Option` (Go used the zero value
+  without `rule.Required`); validated inputs must
   declare `anyone`, `authenticated` or `authorize(..)` or they don't compile.
-- **`wants_json()` reads only `Accept`.** Go's `ExpectsJSON` is true on every API route.
-  Error rendering still returns JSON on API routes, but handler branches on it change.
+- **`ExpectsJSON` is `expects_json()`**, true on every API route on both sides.
+  `wants_json()` reads only `Accept`, like Go's `WantsJSON`. Don't swap them.
+- **Nested routes:** Rust scopes `{post:slug}` to the parent model in the URL by itself; Go
+  didn't unless the handler used `model.Related`. See the map's section B, 1.3.
 - **Queries:** Rust `like` is `ILIKE` on Postgres (use `like_case_sensitive`); each
   `filter(..)` is parenthesised and ANDed, so build `OR`s inside one expression. A
   non-optional `BelongsTo` fails to eager-load when the parent row is missing (Go gave
@@ -209,8 +243,9 @@ Verified against both frameworks; details and evidence are in `references/go-rus
   `console.trap_shutdown()`.
 - **Environment and defaults:** duplicate `.env` keys keep the last value in Go, the
   first in Rust. Rust's default `QUEUE_CONNECTION` is always `database` (Go: `sync`
-  without `DATABASE_URL`). The default SQLite path moves from `storage/database.sqlite`
-  to `storage/app/database.sqlite`: set `DATABASE_URL` explicitly.
+  without `DATABASE_URL`). An app on SQLite: the usual path is
+  `storage/database.sqlite` in Go and `storage/app/database.sqlite` in Rust, so set
+  `DATABASE_URL` explicitly (both skeletons select PostgreSQL).
 - **Time and logs:** Go's `date.Now(ctx)` uses the server location; `laravel::now()` is
   UTC. Format strings move from Go layouts to strftime. JSON log lines nest
   (`request.id`, `fields{}`), the daily file becomes `laravel.YYYY-MM-DD.log`, and
@@ -218,40 +253,51 @@ Verified against both frameworks; details and evidence are in `references/go-rus
 - **Templates:** `html/template` → MiniJinja (`{{.Body}}` → `{{ inertia }}`,
   `{{vite "a.tsx"}}` → `{{ vite("a.tsx") }}`). The JS frontend is unchanged.
 - **Gaps:** read the map's "NOT FOUND in Rust" lists before planning; for example Go's
-  `r.OnFinish`, the `number` helpers and several queue assertions have no Rust
-  equivalent.
+  `r.AfterResponse`, the `number` helpers and route names have no Rust equivalent.
 
 ## What survives the cutover
 
-With the same `APP_KEY` and the same database (details and evidence: the cutover
-verdict table at the top of the map's section D):
-- **Survive:** password hashes (bcrypt `$2y$`, same cost), encrypted columns and `crypt`
-  payloads (byte-identical format; JSON payloads only if the field names and time formats
-  match), encrypted cookies, signed URLs (HMAC-SHA256 over the raw `APP_KEY`, if the route
-  paths stay), app-defined API tokens (neither framework owns a token format; port the
-  lookup byte for byte), feature-flag values, stored files, and the `migrations` table
-  (identical on both sides; keep the migration names identical and the history is adopted).
+With the same `APP_KEY` and the same database. Most rows were run in both directions on
+SQLite, PostgreSQL 18 and MySQL 8.4; the cutover verdict table at the top of the map's
+section D says which, with the details and a plan for the switch.
+- **Survive:** password hashes (bcrypt `$2y$`), encrypted columns and `crypt` payloads (JSON
+  payloads only if the field names match), signed URLs and verification links (if the route
+  paths stay), built-in API tokens with their scopes and expiry, API tokens of your own (port
+  the lookup byte for byte), feature-flag values, stored files, and the `migrations` table
+  (keep the migration names identical and the history is adopted).
+- **Two-factor needs a decision before the switch.** The column has another format, and every
+  user who has it on gets a **500 at login** until it's converted. The conversion changes user
+  data: show the user section 0.1 of the map's section D, and try it on a copy.
+- **Give the target its own `CACHE_PREFIX`.** In a shared cache, the other app's rate limiter
+  entries answer 500 on throttled routes, and so do Go's open password-reset links in Rust.
+  Never run `cache:clear` for the switch: it ignores the prefix and empties the whole Redis
+  database or table.
+- **AI conversations don't cross.** Both frameworks use the same two table names with different
+  columns, so the target's migration fails until the old tables and, on SQLite and PostgreSQL,
+  one index are renamed. See section 17 of the map's section D before you add that migration.
 - **Framework tables** (`cache`, `cache_locks`, `jobs`, `failed_jobs`, `job_batches`,
-  `job_batch_jobs`, `sessions`, `features`, workflow tables) have identical DDL. Neither
-  side has a password-reset table.
+  `job_batch_jobs`, `sessions`, `features`, `personal_access_tokens`, workflow tables) have
+  the same columns; the AI tables don't. Neither side has a password-reset table.
 - **Don't survive:**
-  - Logged-in sessions and remember-me cookies (payload shapes differ; Go writes the
-    remember id as `"42"`, Rust as `42`). Every user signs in once; open forms get a 419.
-  - Password-reset links already emailed (same cache key, field `signature` in Go,
-    `hash` in Rust).
+  - Logged-in sessions and remember-me cookies (Go writes the remember id as `"42"`, Rust as
+    `42`). Every user signs in once. A form that was open gets a 403 with
+    `X-CSRF-Error: token-mismatch`.
+  - Password-reset links already emailed.
   - In-flight framework jobs (mail, SMS, Slack, broadcast, notifications, workflow
-    advance: Rust names them `….v1`) and queued listeners. **Drain the queues.** User jobs
-    cross only if both sides pin the same job name (`JobName()` / `#[job(name = ..)]`) and
-    the same data field names (json tags / serde renames).
-  - Cached values whose JSON shape differs, and the cache prefix if it's derived: set
-    `CACHE_PREFIX` explicitly on both sides, or flush.
-  - Cursor-pagination cursors over timestamp columns (Go `{"time"}`, Rust `{"timestamp"}`).
-  - Schedule overlap locks (different hash inputs): avoid running both schedulers at once.
+    advance), queued listeners, chains, batches with callbacks and unique jobs, named or not.
+    **Stop new requests, then drain the queues**, delayed jobs included. Only a single user job,
+    delayed or in a batch without callbacks, crosses, and only if both sides pin the same job name
+    (`JobName()` / `#[job(name = ..)]`) and the same data field names (json tags / serde renames).
+  - Cursor-pagination cursors, except over integer and plain text columns.
+  - Schedule overlap locks (different hash inputs): never run both schedulers at once.
 - **SQLite only:** Go stores timestamps as `2006-01-02 15:04:05.999999999`, Rust as
   `YYYY-MM-DDTHH:MM:SS.ffffff+00:00`. Each reads the other, but once both formats share
-  a table, `ORDER BY`, `>` and `=` on those columns are wrong. Rewrite the column to the
-  new format in a forward migration at cutover. Postgres and MySQL are unaffected.
-
+  a table, `ORDER BY`, `>` and `=` on those columns are wrong. The map's section C, 6.2 has
+  the options. Rewriting the old values is one of them: the user decides, on a copy first,
+  and it never goes into a migration that runs by itself. Rust also deletes live rows that Go
+  wrote: give `auth:prune-tokens` at least 24 hours, and `queue:prune-batches` and
+  `workflow:prune` a day more than you want to keep. Expect a switch back to find Go's cache
+  entries gone. Postgres and MySQL are unaffected.
 
 ## Translation habits
 
@@ -262,7 +308,7 @@ verdict table at the top of the map's section D):
 - Pointer fields (`*string`) → `Option<String>`; zero-value semantics (`""`, `0`) stay
   plain types. Decide per column from the schema.
 - `time.Time` (always UTC) → the framework's Jiff types (also UTC).
-- Goroutines and `errgroup` → `tokio::spawn` / `futures::join!`; never block the
+- Goroutines and `errgroup` → `laravel::task::spawn` / `futures::join!`; never block the
   runtime with sync IO inside a handler.
 - Slices helpers and loops → iterators.
 

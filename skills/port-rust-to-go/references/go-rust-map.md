@@ -1,7 +1,7 @@
 # Laravel for Go <-> Laravel for Rust concept map
 
-Built from `go.laravel.com` v0.1.0 (commit e149f59, Go 1.27) and `laravel-rust` 0.1.4 (and
-its sibling crates 0.1.4). Rows are written **Go | Rust**: read left to right when porting
+Checked against `go.laravel.com` v0.7.0 (Go 1.27) and `laravel-rust` 0.7.0 (and its sibling
+crates 0.7.0). Rows are written **Go | Rust**: read left to right when porting
 Go -> Rust, right to left for Rust -> Go. Compatibility rows have one column per direction.
 Every API name was checked against docs or source; when the installed versions disagree,
 the installed versions win.
@@ -21,9 +21,10 @@ the installed versions win.
 - `go:docs/` = the Go module's `docs/`; `go:src/` = the Go module root
   (`go list -m -f '{{.Dir}}' go.laravel.com`); `go:app/` = the Go skeleton (`github.com/laravel/go`).
 - `go:std/` = `$(go env GOROOT)/src/`.
-- `rust:docs/` = the `laravel-rust-0.1.4/docs/` crate directory in the cargo registry
-  (`.agents/skills/writing-laravel-rust-apps/scripts/docs-path.sh` prints it);
-  `rust:crate/<name>/` = a sibling crate directory in the same registry.
+- `rust:docs/` = the `laravel-rust/docs/` crate directory in the cargo registry
+  (`node .agents/skills/writing-laravel-rust-apps/scripts/docs-path.mjs` prints it);
+  `rust:crate/<name>/` = a sibling crate directory in the same registry. `rust:app/` = the Rust
+  skeleton (`github.com/laravel/rust`). Each directory name there ends in its version.
 - `go:port/`, `rust:app3/`, `rust:port/`, `rust:appP/` = trial ports used while building this
   map (a RealWorld JSON API in Go and Rust, an Inertia app in Rust). They are not shipped;
   treat those citations as "seen working in a real port".
@@ -50,14 +51,14 @@ The big shape difference: Go lists everything explicitly in one `laravel.Options
 
 ### 1.1 Layout
 
-| Concern | Go (`go:app/`) | Rust (`rust:appP/`) |
+| Concern | Go (`go:app/`) | Rust (`rust:app/`) |
 |---|---|---|
 | Module / crate name | Go module `app` (imports `app/models`) | `[lib] name = "app"`, must stay `app` (discovery keyed on crate `app`) |
 | Entrypoint | `main.go` | `src/main.rs` |
 | App wiring | `bootstrap/app.go` (`Options()`) | `src/app.rs` (`configure()`) |
 | Module list | implicit (Go packages) | `src/lib.rs` `mod` declarations |
 | Routes | `routes/{web,api,channels}.go` | `src/routes/{web,api,channels}.rs` |
-| Handlers | `handlers/<resource>/` | `src/http/handlers/` |
+| Handlers | `handlers/<resource>/`, a package each | `src/http/handlers/` |
 | Middleware | in `bootstrap/app.go` | `src/http/middleware/` (e.g. `HandleInertiaRequests`) |
 | Models | `models/` | `src/models/` |
 | Services | `services/services.go` | `with_services` / `#[singleton]` fns anywhere |
@@ -66,11 +67,12 @@ The big shape difference: Go lists everything explicitly in one `laravel.Options
 | Migrations | `database/migrations/*.go` + `migrations.All` | `database/migrations/*.rs` via `migrations!` + `build.rs` |
 | Config | `config.Config` (framework) + services struct | `src/config/{database,cors,services}.rs` |
 | Views | `resources/resources.go` embeds views (`//go:embed`) | `resources/views/` read from disk at runtime |
+| Translations | `lang/*.json`, embedded by `lang/lang.go` (`Translations: lang.Files`) | `lang/*.json`, read from disk: ship it like the views |
 | Test bootstrap | `tests/tests.go`, tests in `tests/feature` (`package feature_test`) | `src/testing.rs` |
 
-Evidence: `go:docs/structure.md`, `rust:docs/structure.md`, `go:app/bootstrap/app.go`, `rust:appP/src/app.rs`, `rust:appP/build.rs` (`rerun-if-changed=database/migrations`, `database/schema`).
+Evidence: `go:docs/structure.md`, `rust:docs/structure.md`, `go:app/bootstrap/app.go`, `rust:app/src/app.rs`, `rust:app/build.rs` (`rerun-if-changed=database/migrations`, `database/schema`).
 
-Pitfall (Rust): a file without a `mod` line in `lib.rs` is silently not compiled, so its `#[command]`, `#[listener]`, `#[job]` never register (`rust:docs/structure.md` L149). A lib renamed away from `app` needs `events.discover(env!("CARGO_CRATE_NAME"))`.
+Pitfall (Rust): a file without a `mod` line in `lib.rs` is silently not compiled, so its `#[command]`, `#[listener]`, `#[job]` never register (`rust:docs/structure.md` #adding-your-own-modules). A lib renamed away from `app` needs `events.discover(env!("CARGO_CRATE_NAME"))`.
 
 ### 1.2 main and the CLI
 
@@ -81,7 +83,7 @@ func main() {
 }
 ```
 
-Rust (`rust:appP/src/main.rs`):
+Rust (`rust:app/src/main.rs`):
 ```rust
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -97,8 +99,8 @@ fn main() -> ExitCode {
 | No args | `serve` on 127.0.0.1:8000 | `serve` on 127.0.0.1:8000 |
 | Binary name | `go build -o app .` -> `app` | package name from `Cargo.toml`, not `app` |
 
-- Go `Run` sets the slog default, exports `.env` into the process env, then dispatches. Exit codes: 1 on error, 2 on CLI misuse, `console.ExitError` code, 130 on interrupt (`go:src/command.go` L31-90).
-- Rust `run()` exports `.env`, initialises logging (exits 1 if a log channel is unwritable), keeps any pre-installed `tracing` subscriber, and fails if called inside a Tokio runtime (`rust:crate/laravel-rust-0.1.4/src/foundation/console.rs`). Inside a runtime, use `serve`.
+- Go `Run` sets the slog default, exports `.env` into the process env, then dispatches. Exit codes: 1 on error, 2 on CLI misuse, `console.ExitError` code, 130 on interrupt (`go:src/command.go` `Run`).
+- Rust `run()` exports `.env`, initialises logging (exits 1 if a log channel is unwritable), keeps any pre-installed `tracing` subscriber, and fails if called inside a Tokio runtime (`rust:crate/laravel-rust/src/foundation/console.rs`). Inside a runtime, use `serve`.
 
 ---
 
@@ -129,11 +131,13 @@ func Options() laravel.Options {
 }
 ```
 
-Rust (`rust:appP/src/app.rs`):
+Rust (`rust:app/src/app.rs`):
 ```rust
+laravel::db::migrations!(fn migrations = "database/migrations");   // at module level
+
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
-        .with_migrations(laravel::db::migrations!("database/migrations"))
+        .with_migrations(migrations())
         .with_schema(laravel::db::schema!("database/schema"))
         .with_auth(|auth, _| { auth.session::<model::Users<User>>(); })
         .with_routing(|routing, _| { routing.web(routes::web::routes).health("/up"); })
@@ -147,9 +151,9 @@ pub fn configure() -> ApplicationBuilder {
 ```
 API-only variant (`rust:app3/src/app.rs`): `routing.api(routes::api::routes).health("/up")`, `middleware.api(|api| { api.prepend(resolve_user); })`.
 
-Other Go `Options` fields (`go:src/laravel.go` L84-): `Config`, `Configure func(cfg, *config.Env)`, `Env`, `Packages`, `Users`, `ViewFuncs`, `Errors web.Errors`, `Password`, `Head`, `Logger`, `LogHandler`, `QueryListener`, `Cache`, `CacheStores`, `SessionStores`, `DB`, `Morphs`, `Searchable`, `SearchEngines`, `Features`, `FeatureStore`, `Mailers`, `SlackActions`, `Workflows`, `WorkflowStore`, `Register func(app *Registrar) error`, `QueueConnections`, `NotificationChannels`, `SocialProviders`, `Ticks []Tick`, `TracerProvider`.
+Other Go `Options` fields (`go:src/laravel.go` `Options`): `Config`, `Configure func(cfg, *config.Env)`, `Env`, `Packages`, `Users`, `Translations`, `ViewFuncs`, `Errors web.Errors`, `Password`, `Head`, `Logger`, `LogHandler`, `QueryListener`, `Cache`, `CacheStores`, `SessionStores`, `DB`, `Morphs`, `Searchable`, `SearchEngines`, `SearchEmbedder`, `Features`, `FeatureStore`, `Mailers`, `AIProviders`, `AIDrivers`, `SlackActions`, `Workflows`, `WorkflowStore`, `Register func(app *Registrar) error`, `QueueConnections`, `NotificationChannels`, `SocialProviders`, `HTTP`, `Lottery`, `Ticks []Tick`, `TracerProvider`.
 
-Rust `ApplicationBuilder` methods (`rust:crate/laravel-rust-0.1.4/src/foundation/mod.rs`): `replace_env`, `for_testing`, `with_env`, `with_envs`, `with_config`, `with_providers`, `with_services`, `with_events`, `with_auth`, `booted`, `with_routing`, `with_middleware`, `with_logging`, `with_views`, `with_errors`, `with_head`, `with_commands`, `with_seeders`, `with_schedule`, `with_ticks`, `with_migrations`, `with_schema`, `refresh_database`, `seed`, `seed_once`, `run`, `create`, `try_create`. `Application` methods: `configure`, `boot`, `scope`, `resolve`, `tick`, `host`, `routes`, `config`, `encrypter`, `into_router`.
+Rust `ApplicationBuilder` methods (`rust:crate/laravel-rust/src/foundation/mod.rs`): `replace_env`, `for_testing`, `with_env`, `with_envs`, `with_config`, `with_providers`, `with_services`, `with_events`, `with_auth`, `booted`, `with_routing`, `with_middleware`, `with_reverb`, `with_logging`, `with_views`, `with_errors`, `with_head`, `with_commands`, `with_seeders`, `with_schedule`, `with_ticks`, `with_migrations`, `with_schema`, `refresh_database`, `seed`, `seed_once`, `run`, `create`, `try_create`. `Application` methods: `configure`, `boot`, `scope`, `resolve`, `tick`, `host`, `routes`, `config`, `encrypter`, `into_router`.
 
 ### 2.2 How each kind of thing registers
 
@@ -159,28 +163,31 @@ Rust `ApplicationBuilder` methods (`rust:crate/laravel-rust-0.1.4/src/foundation
 | Schedule | `Schedule: commands.Schedule`, `func Schedule(ctx context.Context, s *schedule.Schedule) { s.Command("inspire").Hourly() }` | `#[schedule::tasks] fn schedule(schedule: &mut Schedule)` (optional `config: &Config`), discovered |
 | Listener | `listeners.All = []laravel.Listener{laravel.Listen(HandleExample)}` | `#[listener]` fn, discovered |
 | Job | `jobs.All = []any{...}` | `#[derive(Queueable)]` + `#[job]` impl, discovered |
-| Migration | `migrations.All = []db.Migration{{Name: "0001_01_01_000000_create_users_table", Run: createUsersTable}}` | one `.rs` file per migration in `database/migrations/`, compiled by `migrations!`; name = file stem |
-| Seeder | `seeders.All = []laravel.Seeder{{Name: "database", Run: database}}` | `with_seeders` |
+| Migration | `migrations.All = []db.Migration{{Name: "0001_01_01_000000_create_users_table", Run: createUsersTable}}` | one `.rs` file per migration in `database/migrations/`, compiled by `migrations!(fn migrations = "database/migrations")`; name = file stem |
+| Seeder | `seeders.All = []laravel.Seeder{{Name: "database", Run: database}}` | `#[seeder(default)]` fn, discovered |
 | Service | `Services: laravel.BuildServices(services.New)` | `#[singleton]`, `#[bind]`, or `with_services` |
 | Feature flag | `Options.Features` | `#[flag]`, discovered |
 | Config section | fields on services struct / `Configure` | `#[derive(Section)]`, `#[config::section] fn` |
 
-Failure modes differ (`go:docs/structure.md` L192):
+Failure modes differ (`go:docs/structure.md` #adding-your-own-packages):
 - Go: forgetting a job in `jobs.All` is an error at dispatch; forgetting a listener in `listeners.All` means it is silently never called.
 - Rust: forgetting the `mod` line silently drops everything in the file. Nothing errors.
 
-Migrations: Go migration bodies call helpers like `cache.CreateTables(ctx)`; the Rust equivalent file can be just `laravel::cache::tables!();`. Both record history in a `migrations` table with `id`, `migration` (string), `batch` (integer) (`go:src/db/migrate.go` L218-237, `rust:crate/laravel-rust-database-0.1.4/src/db/migrations.rs` L180-196). Keep Rust file stems identical to Go `Name` values and the history carries over.
+Migrations: Go migration bodies call helpers like `cache.CreateTables(ctx)`; the Rust equivalent file can be just `laravel::cache::tables!();`. Both record history in a `migrations` table with `id`, `migration` (string), `batch` (integer) (`go:src/db/migrate.go` `createTable`, `migrationRecord`, `rust:crate/laravel-rust-database/src/db/migrations.rs` `create_table`). Keep Rust file stems identical to Go `Name` values and the history carries over.
 
 ### 2.3 Test bootstrap
 
 Go (`go:app/tests/tests.go`):
 ```go
-func New(t *testing.T, with ...laraveltest.Option) *laraveltest.Client {
-	return laraveltest.New(t, bootstrap.Options(), laraveltest.Env(map[string]string{ /* overrides */ }),
-		laraveltest.RefreshDatabase, with...)
+func New(t testing.TB, with ...laraveltest.Option) *laraveltest.Client {
+	with = append([]laraveltest.Option{
+		laraveltest.Env(map[string]string{ /* overrides */ }),
+		laraveltest.RefreshDatabase,
+	}, with...)
+	return laraveltest.New(t, bootstrap.Options(), with...)
 }
 ```
-Rust (`rust:appP/src/testing.rs`):
+Rust (`rust:app/src/testing.rs`):
 ```rust
 pub fn configure() -> ApplicationBuilder {
     crate::configure()
@@ -208,6 +215,8 @@ To override env for one test:
 | 6 | validation, which lists every problem | `boot`: provider `boot()`, then `booted` callbacks |
 | 7 | `services.New` runs once, eagerly | services built lazily on first `Inject`/`resolve` |
 
+Idle connections: Go closes them after 2 minutes, fixed (`go:src/serve.go`); Rust after 75 seconds (`SERVER_IDLE_TIMEOUT`, `0` = never). Keep it above the proxy's own idle timeout.
+
 Shutdown: `SERVER_SHUTDOWN_TIMEOUT` defaults to 20s on both. A request still running at the deadline gets a 503.
 
 ---
@@ -224,7 +233,7 @@ Shutdown: `SERVER_SHUTDOWN_TIMEOUT` defaults to 20s on both. A request still run
 
 ### 3.2 Custom settings
 
-Go: put fields on the services struct and read them in `services.New` with `env.String`, `env.Int`, `env.Bool`, `env.List`, `env.Require`, `config.Value[T](name, fallback, parse)`.
+Go: put fields on the services struct and read them in `services.New` with `env.String`, `env.Int`, `env.Bool`, `env.List`, `env.Require`, `env.Value(name, fallback, parse)`. The fallback is optional (`env.String("K")`).
 ```go
 func New(env *config.Env, app *laravel.App) Services {
 	return Services{Stripe: stripe.New(env.String("STRIPE_KEY", ""))}
@@ -252,11 +261,11 @@ pub struct StripeConfig {
 | Required missing | `env.Require` records a problem | `env.require` records a problem, returns `Default` until validation |
 | Problem text | `config: APP_DEBUG is set to "maybe", which isn't true or false` | ``the environment is invalid:\n  - `APP_DEBUG` is set to `maybe`, which is invalid: provided string was not `true` or `false` `` |
 | `.env` parser | godotenv | dotenvy |
-| Duplicate key in `.env` | LAST assignment wins | FIRST assignment wins (`rust:crate/laravel-rust-core-0.1.4/src/config/dotenv.rs` L61-77) |
+| Duplicate key in `.env` | LAST assignment wins | FIRST assignment wins (`rust:crate/laravel-rust-core/src/config/dotenv.rs` `export`) |
 | `.env.testing` | preferred in tests | `for_testing` |
 | Base path | `Root()` walks up to `go.mod`; `APP_BASE_PATH` works in `.env` | default `.`; `APP_BASE_PATH` in `.env` is NOT honoured |
 | Storage path | `app.StoragePath("app", "invoices", "1234.pdf")` (variadic join) | `storage_path("app/invoices/1234.pdf")` (one string) |
-| Log level | `LOG_LEVEL` | `RUST_LOG` overrides `LOG_LEVEL` (`config/logging.rs` L85) |
+| Log level | `LOG_LEVEL` | `RUST_LOG` overrides `LOG_LEVEL` (`config/logging.rs` `Logging`) |
 
 Required secrets: a Rust `required` section field fails startup for every command, including `key:generate` on a fresh clone. Go docs advise an empty fallback for the same reason.
 
@@ -264,13 +273,13 @@ Required secrets: a Rust `required` section field fails startup for every comman
 
 | Var | Go | Rust |
 |---|---|---|
-| `QUEUE_CONNECTION` | `database` if `DATABASE_URL` set, else `sync` | always `database` (`config/queue.rs` L19) |
+| `QUEUE_CONNECTION` | `database` if `DATABASE_URL` set, else `sync` | always `database` (`config/queue.rs` `Queue`) |
 | Database selection | `DATABASE_URL` + `Options.Drivers` | `DB_CONNECTION` + `DATABASE_URL` + cargo feature `database-postgres`/`database-sqlite`/`database-mysql` |
+| `DB_CONNECTION=sqlite` in `.env` | startup fails ("isn't a connection in config.Database.Connections") unless `cfg.Database.Connections` has that name | needed: the connection name in `src/config/database.rs` |
 | SQLite URL | `sqlite:storage/database.sqlite` | `sqlite://storage/app/database.sqlite?mode=rwc` |
 
-The same on both: `APP_NAME=Laravel`, `APP_ENV=production`, `APP_DEBUG=false`, `APP_URL=http://localhost`, `SESSION_DRIVER=cookie`, `SESSION_LIFETIME=120` (minutes), `CACHE_STORE=memory`, `LOG_CHANNEL=stderr`, `SERVER_HOST=127.0.0.1`, `SERVER_PORT=8000`, `SERVER_MAX_CONNECTIONS=8192`, `SERVER_SHUTDOWN_TIMEOUT=20s`.
+The same on both: `APP_NAME=Laravel`, `APP_ENV=production`, `APP_DEBUG=false`, `APP_URL=http://localhost`, `SESSION_DRIVER=cookie`, `SESSION_LIFETIME=120` (minutes), `CACHE_STORE=memory`, `LOG_CHANNEL=stderr`, `SERVER_HOST=127.0.0.1`, `SERVER_PORT=8000`, `SERVER_MAX_CONNECTIONS=8192`, `SERVER_SHUTDOWN_TIMEOUT=20s`, `APP_LOCALE=en`.
 
-Porting note: a Go SQLite app's database file sits at `storage/database.sqlite`; the Rust default is `storage/app/database.sqlite`. Set `DATABASE_URL` explicitly or move the file.
 
 ---
 
@@ -296,7 +305,7 @@ func From(ctx context.Context) *Services {
 
 Rust (`rust:docs/container.md`):
 ```rust
-#[laravel::singleton]
+#[laravel::container::singleton]
 async fn stripe(config: Section<StripeConfig>) -> laravel::Result<Stripe> {
     Ok(Stripe::new(&config.key))
 }
@@ -346,7 +355,7 @@ impersonator, ok := log.Hidden[int64](ctx, "impersonator")
 ```
 Also `log.Without`, `log.Attrs(r)`, `log.WithoutHidden`. Typed request-local values use `context.WithValue` with a private key type.
 
-Rust (`rust:crate/laravel-rust-core-0.1.4/src/context/values.rs`):
+Rust (`rust:crate/laravel-rust-core/src/context/values.rs`):
 ```rust
 laravel::context::add("tenant", tenant);        // mutates the current task's context
 let t: Option<String> = laravel::context::get("tenant");
@@ -356,7 +365,7 @@ Also `has`, `forget`, `get_hidden`, `forget_hidden`, `all`. Values are JSON-seri
 
 Key difference: Go's `log.With` returns a new context, so you must pass it on (`next(r.WithContext(...))`), and values do not flow back up. Rust's `context::add` mutates the task-local, so later code in the same request sees the value without anything being passed down.
 
-Go: jobs start with the dispatching context's log values, and hidden values travel to the job as JSON (`go:docs/context.md` L91-104). Whether Rust hidden values reach jobs: not verified.
+Go: jobs start with the dispatching context's log values, and hidden values travel to the job as JSON (`go:docs/context.md` #adding-to-the-context, #hidden-values). Rust does the same: the job payload carries `context` and `hidden_context` on both sides (`rust:crate/laravel-rust-queue/src/queue/payload.rs` `hidden_context`).
 
 ### 5.2 Memoising per request
 
@@ -364,13 +373,14 @@ Go: jobs start with the dispatching context's log values, and hidden values trav
 |---|---|---|
 | No arg | `var UserCount = laravel.Once(func(ctx context.Context) (int, error) {...})` | `#[laravel::once] async fn user_count() -> laravel::Result<i64>` or `laravel::once(...)` |
 | Keyed | `laravel.OnceFor(func(ctx, id int64) (User, error) {...})`, key must be `comparable` | `laravel::once_for(key, async \|k\| ...)`; args must be `Hash`, result `Clone` |
-| Errors | remembered like any result; panics and ctx-cancelled results are not | as above (error results not documented as remembered) |
+| Errors | remembered like any result; panics and ctx-cancelled results are not | remembered like any result (`rust:docs/context.md`) |
 
 ### 5.3 After the response and background work
 
 | | Go | Rust |
 |---|---|---|
-| After response, quick cleanup | `r.OnFinish(func() {...})` | NOT FOUND |
+| When the request, job or command ends | `laravel.OnFinish(ctx, func(ctx) error {...})`, `OnFinishFor(ctx, key, fn)`; before the response is sent | `context::on_finish(async move \|\| ..)`, `context::on_finish_for(key, ..)`; before the response is sent |
+| After the response is sent, quick cleanup | `r.AfterResponse(func() {...})` | NOT FOUND; `task::background(fut)`, which doesn't wait for the response |
 | Background, from a handler | `r.Background(func(ctx context.Context) error {...})` | `laravel::task::background(fut)` |
 | Background, no request | `laravel.Background(ctx, fn)` | `laravel::task::background(fut)` |
 | Spawn keeping context | n/a (`go` loses nothing but panics crash the process) | `laravel::task::spawn` (plain `tokio::spawn` LOSES the context) |
@@ -422,7 +432,7 @@ async fn show(post: Post) -> laravel::Result<Json<Post>> {
 
 ### 6.3 App-wide hooks
 
-Go `Options.Errors` is `web.Errors{Ignore func(error) bool, Report func(ctx, error), Render func(r, err) *web.Response (nil = default), Respond func(r, res, err) *web.Response, DontFlash []string}`.
+Go `Options.Errors` is `web.Errors{Ignore func(error) bool, Report func(ctx, error), Render func(r, err) *web.Response (nil = default), Respond func(r, res, err) *web.Response, DontFlash []string}`. Both sides never flash `password`, `password_confirmation` and `current_password`.
 
 Rust:
 ```rust
@@ -440,9 +450,9 @@ Rust:
 
 | Case | Go | Rust |
 |---|---|---|
-| Missing model row, JSON | `{"message":"Not Found"}` outside debug (`go:src/web/error.go` `PublicMessage` L533) | ``{"message":"No query results for model `User` with the key `7`."}`` or ``"No query results for model `User`."`` (`rust:crate/laravel-rust-database-0.1.4/src/model/mod.rs` L351-361) |
+| Missing model row, JSON | `{"message":"Not Found"}` outside debug (`go:src/web/error.go` `PublicMessage`) | ``{"message":"No query results for model `User` with the key `7`."}`` or ``"No query results for model `User`."`` (`rust:crate/laravel-rust-database/src/model/mod.rs` `first`, `fmt`) |
 | Missing row, `Error()` text in logs | `db: no row in <table> matched the query` | model-not-found message above |
-| Debug JSON extras | `error` (type) and `trace` | `type`, `file`, `line` |
+| Debug JSON extras | `error` (type) and `trace` | `error` (type), `file`, `line`, `causes` |
 | Error view data | `web.ErrorPage{Status, Title, Message}` | `status`, `message` |
 | Inertia error page | `inertia.Middleware{ErrorPage: "Error"}` | `fn error_page(&self) -> Option<&str>` on the middleware impl |
 | Server error log | slog line with `location=` and `type=` | JSON `error{type,location,causes}` |
@@ -490,6 +500,7 @@ pub async fn publish(
 | Args parsing | `flag.FlagSet` + `Arguments()` (`Name, Description, Required, Many`), values in `c.Args` (strings) | clap, typed params; doc comments are help text |
 | Injection | `services.From(ctx)` | params `Inject<T>`, `Section<T>`, `&Application` |
 | Aliases | `Aliases() []string` | `#[command("x", visible_alias = "y")]` |
+| One at a time (`--isolated`) | `Isolation(args []string) console.Isolation{Always, ID, ExpiresAfter, ExitCode}` | `#[command(.., isolatable)]`, or `isolated` for always; `isolated_for` sets the expiry |
 | Long running / ticks | `LongRunning() bool`, `WithTicks() bool` | `#[command(.., long_running)]`, `with_ticks` |
 | Exit code | `console.Exit(n)`; error -> printed, reported, exit 1; misuse -> 2 | return `u8` or `Ok(n)` |
 | Ctrl+C default | cancels ctx; an error wrapping it exits 130 | terminates immediately |
@@ -497,7 +508,7 @@ pub async fn publish(
 | Duplicate names | clash with framework/own command refuses to start; app replaces a package command | same name replaces, including framework commands |
 | Output | `Info/Step/Success/Warn/Error` (stderr), `Line/NewLine/Table` (stdout), `f` variants, `Note`, `Markup` + `console.Escape`, `Verbose/VeryVerbose/Debug`, `c.Verbosity` | `info/warn/error/step/success/line/new_line/table/note/markup` + `escape_markup`, `verbose/very_verbose/debug`, `is_verbose` |
 | Prompts | `Ask/Secret/Confirm(ctx, q, default)`, options `console.Default/Required/Validate/Placeholder/Hint/Suggest/SuggestFunc/Multiline`, `Choice/MultiChoice/Select/MultiSelect`, `console.Item` | `console.ask(q).required(true).default(..).validate(..).autocomplete(..).multiline().await?`, `password`, `confirm`, `choice`, `multiselect`, `Choice::new(v, label).hint(..)`; errors `PromptError::Cancelled` (exit 130), `PromptError::NonInteractive` |
-| Progress | `Progress`, `Spinner`, `ProgressEach`, `Spin`, `ProgressGroup` | `progress()?`, `spinner()?`, `progress_each`, `spin` |
+| Progress | `Progress`, `Spinner`, `ProgressEach`, `Spin`, `ProgressGroup` | `progress()?`, `spinner()?`, `progress_each`, `spin`, `progress_group` |
 | Tests | `client.Command("...")`, `CommandArgs`, `laraveltest.Answer`, `laraveltest.Signal` | `app.command("..")`, `expects_question`, `expects_password`, `expects_confirmation`, `expects_choice`, `sends_signal` |
 | Background in command | `laravel.Background`; the command waits before exit | `task::background`; tests do not wait for it |
 
@@ -549,16 +560,16 @@ tracing::info!(order = order.id, "Order placed.");
 
 | | Go | Rust |
 |---|---|---|
-| Level syntax | `LOG_LEVEL=info,app/orders=debug` (per package path) | `LOG_LEVEL=info,app=debug,sqlx=warn` (EnvFilter); `RUST_LOG` wins |
+| Level syntax | `LOG_LEVEL=info,app/orders=debug` (per package path) | `LOG_LEVEL=info,app=debug,laravel::cache=debug` (EnvFilter); `RUST_LOG` wins |
 | Levels | slog levels | `trace/debug/info/warn/error/off` |
-| Format | `LOG_FORMAT`, `LOG_<CH>_FORMAT`, `LOG_<CH>_LEVEL` | no `LOG_<CH>_FORMAT`; in code: `#[config::section] fn logging` with `LogChannel::daily().level("warn").format(LogFormat::Json)` |
+| Format | `LOG_FORMAT`, `LOG_<CH>_FORMAT`, `LOG_<CH>_LEVEL` | `LOG_FORMAT`, `LOG_<CH>_LEVEL`; no `LOG_<CH>_FORMAT`, in code: `#[config::section] fn logging` with `LogChannel::daily().level("warn").format(LogFormat::Json)` |
 | Daily file name | `laravel-2026-11-12.log` | `laravel.2026-10-04.log` |
-| Daily retention | `LOG_DAILY_DAYS=14` | channel config |
+| Daily retention | `LOG_DAILY_DAYS=14` | `LOG_DAILY_DAYS=14` |
 | JSON line | flat: `time, level, message, <fields...>, request_id, context` | nested: `time, level, message, target, request{id,method,path,route}, fields{}, context{}, error{type,location,causes}` |
 | Request ID | `r.ID()`, `web.RequestID(ctx)` | `RequestId` extractor |
 | Extend | `Options.LogHandler func(next slog.Handler, env) (slog.Handler, error)`, `Options.Logger`, `web.LogHandler` | `with_logging(\|logging, _\| logging.layer(..))` |
-| SQL logs | `Options.QueryListener` | target `sqlx::query` |
-| Disconnected client | | logged as status 499 |
+| SQL logs | a `query` line for each statement at `LOG_LEVEL=debug`; `Options.QueryListener` | `db::listen(\|query\| ..)` in a `booted` callback |
+| Disconnected client | logged as status 499 | same |
 
 Same on both: `X-Request-Id` header, request lines logged at info only when local, `LOG_CHANNEL=stderr` default, Cloud socket channels. Any log pipeline that parses JSON fields (`request_id` vs `request.id`) or globs `laravel-*.log` breaks across the port.
 
@@ -650,7 +661,7 @@ let s = url::temporary_signed_route(unsubscribe, 30.minutes(), 42)?;
 
 Route names do not carry over: Go `"users.show"` vs Rust handler path `users::show`. Every `urls.Route` call needs rewriting.
 
-Signing is byte-compatible: HMAC-SHA256, hex, over the lowercased origin (default `:80`/`:443` stripped) + path with trailing `/` trimmed + `?query` (minus `signature`), keyed with the raw `APP_KEY` string including the `base64:` prefix; previous keys are accepted; `expires` is unix seconds; both honour `APP_SIGNED_URL_IGNORE` (`go:src/urls/signed.go` L100-215, `go:src/urls/urls.go` L352-368; `rust:crate/laravel-rust-http-0.1.4/src/routing/signed.rs` L132-245). Links already emailed keep validating if the path and `APP_KEY` stay the same.
+Signing is byte-compatible: HMAC-SHA256, hex, over the lowercased origin (default `:80`/`:443` stripped) + path with trailing `/` trimmed + `?query` (minus `signature`), keyed with the raw `APP_KEY` string including the `base64:` prefix; previous keys are accepted; `expires` is unix seconds; both honour `APP_SIGNED_URL_IGNORE` (`go:src/urls/signed.go` `reserved`, `sign`, `go:src/urls/urls.go` `normalizeRoot`, `root`; `rust:crate/laravel-rust-http/src/routing/signed.rs` `sign_path`, `verify`). Links already emailed keep validating if the path and `APP_KEY` stay the same.
 
 ---
 
@@ -663,8 +674,7 @@ Signing is byte-compatible: HMAC-SHA256, hex, over the lowercased origin (defaul
 | Checks | `go test ./...`, `gofmt`, `go vet` | `cargo test`, `cargo fmt`, `cargo clippy --all-targets` |
 | Build | `go build -o app .`; views embedded | `cargo build --release`; ship `resources/views/` next to the binary |
 | Build cache | Go build cache | `.cargo/config.toml` sets `build-dir` to a shared cache |
-| Trusted proxies | `m.Proxies = []string{"10.0.0.0/8"}` | `middleware.trust_proxies([..])` |
-| Queue restart on deploy | `queue:restart` documented | not in docs |
+| Trusted proxies | `m.TrustedProxies = []string{"10.0.0.0/8"}` | `middleware.trust_proxies([..])` |
 | Managed queues (Cloud) | built in | needs the `sqs` cargo feature |
 
 Deploy trap: a Rust image built from only the binary renders no views; Go embeds them.
@@ -680,7 +690,7 @@ type Billing struct{}
 func (Billing) Register(app *laravel.Registrar) error {
 	app.Migrations(migrations.All...)
 	app.Commands(&SyncInvoices{})
-	app.Views(views)            // go:embed FS
+	app.Views("billing", views) // go:embed FS
 	return nil
 }
 // Options{Packages: []laravel.Package{billing.Billing{}}}
@@ -689,11 +699,13 @@ Rust (`rust:docs/packages.md`):
 ```rust
 pub struct Billing;
 
+laravel::db::migrations!(fn migrations = "database/migrations");
+
 impl ServiceProvider for Billing {
     fn config(&self, config: &mut Config, env: &Env) { .. }
     fn register(&self, app: &mut Registrar) {
         app.views().namespace("billing", laravel::embed!("resources/views"));
-        app.migrations().add(laravel::db::migrations!("database/migrations"));
+        app.migrations().add(migrations());
         app.discover(env!("CARGO_CRATE_NAME"));
     }
     async fn boot(&self, container: &Container) -> laravel::Result<()> { Ok(()) }
@@ -703,7 +715,7 @@ impl ServiceProvider for Billing {
 
 | | Go | Rust |
 |---|---|---|
-| Registrar | `Env, Config, Services, Web/API/Bare, Channels, Middleware, Views, ViewFuncs, Assets, Migrations, Seeders, Commands, Jobs, Workflows, Schedule, Listeners, Ticks, Features, Errors, LogHandler, CacheStore/SessionStore/FeatureStore/WorkflowStore, Mailer, QueueConnection, NotificationChannels, SlackActions, SearchEngine` | `routing()`, `middleware()`, `views()`, `routing().assets`, `events()`, `commands()`, `schedule()`, `ticks()`, `errors()`, `logging()`, `head()`, `migrations()`, `discover(..)`, `config.discover`, `config.set`, `section_mut` |
+| Registrar | `Env, Config, Services, Web/API/Bare, Channels, Middleware, Views, ViewFuncs, Translations, Assets, Migrations, Seeders, Commands, Jobs, Workflows, Schedule, Listeners, Ticks, Features, Errors, LogHandler, CacheStore/SessionStore/FeatureStore/WorkflowStore, Mailer, QueueConnection, NotificationChannels, SlackActions, SearchEngine, AIProvider/AIDriver, SocialProvider` | `routing()`, `middleware()`, `views()`, `translations()`, `routing().assets`, `events()`, `sessions()`, `features()`, `cache()`, `search()`, `ai()`, `workflow()`, `mail()`, `social()`, `queue()`, `commands()`, `schedule()`, `ticks()`, `errors()`, `logging()`, `head()`, `migrations()`, `discover(..)`, `config.discover`, `config.set`, `section_mut` |
 | Assets / views | `go:embed` | `laravel::embed!` |
 | Auth guards | | cannot register guards |
 | Dependency | Go module | `laravel-rust` with `default-features = false` |
@@ -724,7 +736,7 @@ impl ServiceProvider for Billing {
 | `Schedule: func(ctx, s *schedule.Schedule) { s.Command("inspire").Hourly() }` | `#[schedule::tasks] fn schedule(schedule: &mut Schedule)` |
 | `Listeners: []laravel.Listener{laravel.Listen(F)}` | `#[listener]` fn |
 | `Jobs: []any{...}` | `#[derive(Queueable)]` + `#[job]` |
-| `db.Migration{Name: "...", Run: f}` | `database/migrations/<name>.rs` + `migrations!("database/migrations")` |
+| `db.Migration{Name: "...", Run: f}` | `database/migrations/<name>.rs` + `migrations!(fn migrations = "database/migrations")` |
 | `Services: laravel.BuildServices(services.New)` | `#[singleton] async fn x(..) -> laravel::Result<X>` / `with_services` |
 | `services.From(ctx).Stripe` | `stripe: Inject<Stripe>` / `laravel::resolve::<Stripe>().await?` |
 | `config.From(ctx).App.Name` | `laravel::config().app.name` |
@@ -737,6 +749,7 @@ impl ServiceProvider for Billing {
 | `laravel.Once(fn)` / `laravel.OnceFor(fn)` | `#[laravel::once]` / `laravel::once_for(key, ..)` |
 | `r.Background(fn)` / `laravel.Background(ctx, fn)` | `laravel::task::background(fut)` |
 | `go func(){...}()` | `laravel::task::spawn(..)` (not `tokio::spawn`) |
+| `laravel.OnFinish(ctx, fn)` | `laravel::context::on_finish(async move \|\| ..)` |
 | `return web.Fail(err)` | `?` |
 | `fmt.Errorf("x: %w", err)` | `.context("x")?` |
 | `web.Abort(404)` | `laravel::abort!(404)` |
@@ -760,7 +773,7 @@ impl ServiceProvider for Billing {
 | `urls.Route(r, "users.show", "user", 1)` | `route!(users::show, 1)?` |
 | `urls.TemporarySignedRoute(r, name, 30*time.Minute, ...)` | `url::temporary_signed_route(h, 30.minutes(), ..)?` |
 | `middleware.ValidateSignature{Ignore: ...}` | `ValidateSignature::ignore([..])` |
-| `m.Proxies = []string{..}` | `middleware.trust_proxies([..])` |
+| `m.TrustedProxies = []string{..}`, `m.TrustedHeaders = []string{..}` | `middleware.trust_proxies([..])`, `middleware.trust_forwarded_headers([..])` |
 | `Register(app *laravel.Registrar) error` | `impl ServiceProvider { fn register(&self, app: &mut Registrar) }` |
 | `laraveltest.Env(map)` | `.with_env("K", "V")` / `.with_envs([..])` |
 
@@ -768,58 +781,56 @@ impl ServiceProvider for Billing {
 
 | item | Go->Rust | Rust->Go | evidence |
 |---|---|---|---|
-| `migrations` table (`id`, `migration`, `batch`) | survives if Rust file stems equal Go `Name`s | survives if Go `Name`s equal Rust file stems | go:src/db/migrate.go L218-237; rust:crate/laravel-rust-database-0.1.4/src/db/migrations.rs L180-196 |
-| Signed URLs (HMAC-SHA256 hex, `expires` unix s, raw `APP_KEY` incl. `base64:`) | survive with same `APP_KEY` and same paths | same | go:src/urls/signed.go L100-215; rust:crate/laravel-rust-http-0.1.4/src/routing/signed.rs L132-245 |
+| `migrations` table (`id`, `migration`, `batch`) | survives if Rust file stems equal Go `Name`s | survives if Go `Name`s equal Rust file stems | go:src/db/migrate.go `createTable`, `migrationRecord`; rust:crate/laravel-rust-database/src/db/migrations.rs `create_table` |
+| Signed URLs (HMAC-SHA256 hex, `expires` unix s, raw `APP_KEY` incl. `base64:`) | survive with same `APP_KEY` and same paths | same | go:src/urls/signed.go `reserved`, `sign`; rust:crate/laravel-rust-http/src/routing/signed.rs `sign_path`, `verify` |
 | `APP_SIGNED_URL_IGNORE` | same | same | as above |
 | Route names in URL generation | do NOT survive (name -> handler path) | do NOT survive | go:docs/urls.md; rust:docs/urls.md |
-| `.env` with duplicate keys | DIFFERENT value (last -> first wins) | DIFFERENT value (first -> last wins) | rust:crate/laravel-rust-core-0.1.4/src/config/dotenv.rs L61-77; go godotenv |
+| `.env` with duplicate keys | DIFFERENT value (last -> first wins) | DIFFERENT value (first -> last wins) | rust:crate/laravel-rust-core/src/config/dotenv.rs `export`; go godotenv |
 | `APP_BASE_PATH` set in `.env` | ignored by Rust | honoured by Go | go:docs/configuration.md; rust:docs/configuration.md |
-| `QUEUE_CONNECTION` unset, no `DATABASE_URL` | `sync` -> `database` | `database` -> `sync` | rust config/queue.rs L19; go:docs/configuration.md |
-| SQLite `DATABASE_URL` default | path changes (`storage/database.sqlite` -> `storage/app/database.sqlite`) | reverse | go:docs/database.md; rust:docs/database.md |
-| Database selection | add `DB_CONNECTION` + cargo feature | add `Options.Drivers` | same |
+| `QUEUE_CONNECTION` unset, no `DATABASE_URL` | `sync` -> `database` | `database` -> `sync` | rust config/queue.rs `Queue`; go:docs/configuration.md |
+| SQLite path in the docs (both skeletons select PostgreSQL) | path changes (`storage/database.sqlite` -> `storage/app/database.sqlite`) | reverse | go:docs/database.md; rust:docs/database.md |
+| Database selection | add `DB_CONNECTION` + cargo feature | add `Options.Drivers`, remove `DB_CONNECTION` from `.env` | same |
 | Core env defaults (`APP_*`, `SESSION_*`, `CACHE_STORE`, `SERVER_*`, `LOG_CHANNEL`) | same | same | both configuration.md |
-| Test env overrides | same list | same list | go:app/tests/tests.go; rust:appP/src/testing.rs |
-| 404 JSON for missing model | `"Not Found"` -> ``"No query results for model `X` ..."`` | reverse | go:src/web/error.go L533; rust:crate/laravel-rust-database-0.1.4/src/model/mod.rs L351-361 |
-| Debug error JSON keys | `error`,`trace` -> `type`,`file`,`line` | reverse | go:docs/errors.md; rust:docs/errors.md |
+| Test env overrides | same list | same list | go:app/tests/tests.go; rust:app/src/testing.rs |
+| 404 JSON for missing model | `"Not Found"` -> ``"No query results for model `X` ..."`` | reverse | go:src/web/error.go `PublicMessage`; rust:crate/laravel-rust-database/src/model/mod.rs `first`, `fmt` |
+| Debug error JSON keys | `error`,`trace` -> `error`,`file`,`line`,`causes` | reverse | go:docs/errors.md; rust:docs/errors.md |
 | JSON log line shape | flat `request_id` -> nested `request.id`, `fields{}` | reverse | go:docs/logging.md; rust:docs/logging.md |
 | Daily log file name | `laravel-YYYY-MM-DD.log` -> `laravel.YYYY-MM-DD.log` | reverse | same |
-| `LOG_LEVEL` per-package syntax | `app/orders=debug` -> `app=debug` (EnvFilter); `RUST_LOG` overrides | reverse | rust config/logging.rs L85 |
+| `LOG_LEVEL` per-package syntax | `app/orders=debug` -> `app=debug` (EnvFilter); `RUST_LOG` overrides | reverse | rust config/logging.rs `Logging` |
 | `X-Request-Id` header | same | same | both logging.md |
 | OTEL env + `TRACEPARENT` propagation | same | same | both tracing.md |
 | Scheduled-task span name | name -> description | reverse | both tracing.md |
 | `SERVER_SHUTDOWN_TIMEOUT` (20s), 503 at deadline | same | same | both lifecycle.md |
 | Clock zone | server-local -> always UTC | UTC -> server-local | go:docs/time.md; rust:docs/time.md |
 | Timestamp JSON | RFC 3339 on both; fractional digits not verified | same caveat | both time.md |
-| Console exit codes (1 error, 130 cancel) | same; Go 2 for misuse | same | go:src/command.go L31-90; rust:docs/console.md |
+| Console exit codes (1 error, 130 cancel) | same; Go 2 for misuse | same | go:src/command.go `Run`; rust:docs/console.md |
 
 ## NOT FOUND lists
 
 NOT FOUND in Rust (present in Go):
-- `r.OnFinish` (run cleanup after the response is sent).
-- `LOG_<CH>_FORMAT` / `LOG_<CH>_LEVEL` env per channel (Rust configures channels in code).
+- `r.AfterResponse` (run cleanup after the response is sent).
+- `LOG_<CH>_FORMAT` env per channel (Rust sets it in code).
 - `APP_BASE_PATH` read from `.env`.
 - Variadic `StoragePath`/`PublicPath` joins.
-- `queue:restart` in the docs.
 - A single eager services struct; a startup failure for a broken service factory.
 - Duplicate-command-name refusal at startup (Rust replaces silently).
 - Ctrl+C cancelling the command context by default.
 - Location-aware `date.Now(ctx)`.
 - `web.ErrorPage.Title` in error views.
-- Package-registered auth guards (Rust packages cannot register guards).
+- Package-registered auth guards (Rust packages cannot register guards, `rust:docs/packages.md`).
 
 NOT FOUND in Go (present in Rust):
-- Attribute discovery (`#[command]`, `#[listener]`, `#[job]`, `#[singleton]`, `#[bind]`, `#[flag]`, `#[schedule::tasks]`, `#[derive(Section)]`); Go needs explicit lists.
+- Attribute discovery (`#[command]`, `#[listener]`, `#[job]`, `#[seeder]`, `#[singleton]`, `#[bind]`, `#[flag]`, `#[schedule::tasks]`, `#[derive(Section)]`); Go needs explicit lists.
 - Lazy container with `bind`/`singleton_as`/trait bindings and `swap_as`.
 - `laravel::prelude`.
-- Typed config sections with `#[env(.., required)]` that fail startup.
+- Typed config sections (`#[env(..)]`). A missing `env.Require` stops the startup in Go too.
 - Mutable request context (`context::add` visible to later code without passing a new ctx).
-- `RUST_LOG` precedence; EnvFilter targets like `sqlx::query`.
+- `RUST_LOG` precedence; EnvFilter targets like `laravel::cache`.
 - Typed clap command arguments and `visible_alias`.
 - `PromptError::NonInteractive`.
 - Kill-on-drop for running processes.
 - `in_tz(..)` on the value, strftime formatting.
 - Route URL generation by handler path (`route!`), `RouteParam` trait.
-- 499 status logged for disconnected clients.
 - `ServiceProvider::boot` async hook and `config()` hook for packages.
 
 
@@ -827,7 +838,7 @@ NOT FOUND in Go (present in Rust):
 
 # B. HTTP: routing, middleware, requests, responses, JSON encoding, errors, validation, session, cookies, CSRF, rate limiting, HTTP client, URLs
 
-Status codes and messages are the same on both sides for nearly everything (404/405/413/419/422/429/503, "Too Many Attempts.", "This action is unauthorized.", the validation catalog). Response BYTES are not: JSON key order, missing-model messages, debug error keys and float formatting differ. Session payloads do not survive a cutover; encrypted cookies and signed URLs do.
+Status codes and messages are the same on both sides for nearly everything (401/403/404/405/413/422/429/503, "Too Many Attempts.", "This action is unauthorized.", the validation catalog). Response BYTES are not: JSON key order, missing-model messages, debug error keys and whole-number floats differ (measured on 0.7.0 with the same requests to both). Session payloads do not survive a cutover; encrypted cookies and signed URLs do.
 
 ---
 
@@ -850,10 +861,10 @@ pub fn web(route: &mut Router) { route.get("/users/{user}", users::show); }
 ```
 
 - Go `Bare` = Rust `.routes()`. In Rust, `web`/`api`/`routes` may be called more than once.
-- Verbs: Go `Get/Post/Put/Patch/Delete/Options/Match([]string{..},h)/Any`; Rust `get/post/put/patch/delete/options/on(&[Method::GET, ..], h)/any`. GET also answers HEAD on both.
+- Verbs: Go `Get/Post/Put/Patch/Delete/Options/Match([]string{..},h)/Any`; Rust `get/post/put/patch/delete/options/on(&[Method::GET, ..], h)/any`. GET also answers HEAD on both. Go's `Any` takes every method, `QUERY` and custom ones included; Rust's `any` only the seven usual ones (`rust:crate/laravel-rust-http/src/routing/router.rs` `any`).
 - `Redirect/PermanentRedirect` = `redirect/permanent_redirect` (302/301). `route.View("/about","about",nil)` takes a data arg; Rust `route.view("/about","about")` takes none. `route.Inertia` = `route.inertia`.
-- Health route: Go answers 200 before any middleware. Rust answers 200 once booted and 503 if boot failed (rust:docs/routing.md "Health").
-- `route:list`: Go flags `--middleware/-v --json --path --name --handler --method`; Rust `-v --json --path --handler` (no `--name`, no `--method`).
+- Health route: Go answers 200 before any middleware. Rust answers 200 once booted and 503 if boot failed (rust:docs/routing.md "Health"). Go's `route:list` shows it, Rust's doesn't. The same goes for the local disks' mounts, `/storage/..` and `/storage/private/local/..`, which both serve by default (run).
+- `route:list`: the same flags (`--middleware/-v --json --path --handler --method`); only Go has `--name`. Both list `/api/{fallback}`; when the app has its own, Go lists the framework's next to it.
 
 Evidence: go:docs/routing.md, rust:docs/routing.md.
 
@@ -874,7 +885,8 @@ pub async fn show(Params(id): Params<u64>) -> .. // bad value -> 404 before the 
 
 - Optional `{year?}` on both; Rust reads it as `Option<T>` in `Params`.
 - Go constraints: `routing.Number|Alpha|AlphaNumeric|UUID|ULID|In(..)|Matches(re)`, also on routers. Rust has no `Where`; use a typed param (a serde enum with `rename_all` for an `In` list).
-- Go refuses to start when two routes are ambiguous. Rust matches segment by segment.
+- Both refuse to start when two routes conflict.
+- `{post}` holding `%2F` reaches the handler decoded on both.
 - Domains: Go `PathValue("account")`; Rust puts domain params first in the tuple `Params<(String, u64)>` and first in `route!(users::show, "acme", 42)`. Precedence differs: Go picks the most specific domain (fewer params beat more); Rust: among routes with a domain, the first one registered wins.
 
 ### 1.3 Model binding
@@ -889,6 +901,11 @@ pub async fn show(post: Post) -> laravel::Result<..>      // handler arg
 let post: Post = request.model("post").await?;            // in middleware
 route.get("/posts/{post:slug}", posts::show);
 ```
+
+**Nested routes (run): only Rust scopes the child by itself.** In `/users/{user}/posts/{post:slug}` Rust looks the post up among that user's posts. Go's `model.FromRoute` finds any post with that slug, also another user's.
+
+- Rust to Go: resolve the child with `model.Related[models.Post](&user).FromRoute(r)` on every nested route with a custom key, and on every route with `scope_bindings`. Otherwise one user can open another user's record.
+- Go to Rust: `model.Related(..)` becomes `.scope_bindings()` when the child binds by its id. A Go route that was unscoped on purpose needs `.without_scoped_bindings()`; two models without a relationship are a 500.
 
 The 404 body differs: see 5.2.
 
@@ -939,6 +956,7 @@ route.Resource("photos", routing.Resource{Index: photos.Index, Show: photos.Show
 route.Singleton("profile", routing.Singleton{Show: profile.Show, Edit: profile.Edit})
 route.Prefix("/photos/{photo}").Name("photos.").Resource("comments", ..)  // nested
 // names photos.index etc.; "blog-posts" -> {blog_post}
+// "photos" in web and in api: the same names twice stop the app at startup, so add .Name("api.") to one group
 ```
 
 ```rust
@@ -956,14 +974,16 @@ resource!(photos).without_middleware_for::<T>([Action::Index]);
 
 | Go | Rust | Notes |
 |---|---|---|
-| `route.Fallback(h)`; skeleton returns `web.Abort(http.StatusNotFound)` | `route.fallback(h)`; skeleton `async \|\| laravel::abort(404)` | `public/` files served first; fallback covers only its group prefix |
+| `route.Fallback(h)` | `route.fallback(h)` | GET and HEAD only, other methods get 404; `public/` files served first; covers only its group prefix. An unknown `/api` path is a JSON 404 on both without one |
 | `_method` field, template `{{methodField "DELETE"}}` | `_method` field, hidden input written by hand | |
 | `.Limits(web.Limits{Body, Uploads, Fields, Files})`, `web.NoLimit` | middleware `LimitBody::megabytes(10)`, `LimitUploads::megabytes(500)`, `::bytes(..)`, `::none()` | Go defaults Body 2 MiB, Uploads 16 MiB, Fields 1000, Files 20; over limit = 413 on both |
-| Fields limit counts JSON body, form body, query string | 1000-field limit documented for forms | `SERVER_MAX_INPUT_VARS`, `SERVER_MAX_FILE_UPLOADS` on both |
+| Fields limit counts JSON body, form body, query string | 1,000 fields for forms; for JSON, all keys together may take ten times the body limit (20 MB by default), then 413 | `SERVER_MAX_INPUT_VARS`, `SERVER_MAX_FILE_UPLOADS` on both |
+| `m.StatefulAPI = true` in `bootstrap/app.go` | `middleware.stateful_api()` | the browser session works on API routes; both need the session guard |
 | `.Timeout(d)` route/router, default 30s, `0` = none, 503 | `Timeout::after(2.minutes())`, `Timeout::none()` | closest setting to the route wins (Rust) |
+| Go: `AllowedOriginPatterns` match any part of the origin, so anchor them: `^https://pr-\d+\.example\.com$` | `OriginPattern::new(..)` adds `^(?:..)$` itself | security: an unanchored Rust pattern copied to Go also allows `https://pr-1.example.com.evil.test` |
 | `m.Replace(middleware.HandleCORS{Paths, AllowedOrigins, AllowedOriginPatterns []*regexp.Regexp, AllowedMethods, AllowedHeaders, ExposedHeaders, MaxAge, AllowCredentials})` | `src/config/cors.rs`: `Cors{paths, methods: Allowed::Any, origins: Allowed::only([..]), origin_patterns, headers, exposed_headers, max_age, credentials}`; middleware `HandleCors` | CORS is code in Go, a config file in Rust |
 
-Evidence: go:docs/routing.md, go:docs/requests.md (limits), rust:docs/routing.md, rust:docs/middleware.md, rust:docs/cors section of routing.md.
+Evidence: go:docs/routing.md, go:docs/requests.md (limits), rust:docs/routing.md, rust:docs/middleware.md, rust:docs/routing.md #cors.
 
 ---
 
@@ -986,7 +1006,7 @@ web.WrapMiddleware(stdlibMiddleware)        // net/http adapter
 pub async fn ensure_role(user: User, request: Request, next: Next, role: Role)
     -> laravel::Result<Response> {
     laravel::abort_unless(user.role == role, 403)?;
-    next.run(request).await
+    Ok(next.run(request).await)
 }
 route.get("/x", h).middleware(ensure_role(Role::Admin));   // params after next, must be Clone
 layer(tower_layer)                                          // tower adapter
@@ -1002,7 +1022,7 @@ Middleware: func(m *laravel.Middleware, cfg *config.Config) {
     m.Global.Append(x{}); m.Web.Append(y{}); m.API.Append(z{})
     m.Replace(middleware.TrimStrings{Except: []string{"password"}})
     m.Remove(middleware.ConvertEmptyStrings{})
-    m.Proxies = []string{"10.0.0.0/8"}
+    m.TrustedProxies = []string{"10.0.0.0/8"}
 }
 route.Get("/", h).Middleware(a{}, b{})
 var admin = []web.Middleware{auth.Authenticate{}, EnsureRole{Role: "admin"}}
@@ -1040,7 +1060,7 @@ let admin = MiddlewareGroup::new().with(Authenticate).with(ensure_role(Role::Adm
 
 ### 2.3 Terminable / after-response work
 
-Go: `r.OnFinish(func())` runs after the response is written. Rust: no general after-response hook found in the docs read; the only one is `File::delete_after_send()` for downloads. Port `OnFinish` work to a queued job or a spawned task.
+Before the response goes out: Go `laravel.OnFinish(ctx, fn)` = Rust `context::on_finish(..)`. After it: Go `r.AfterResponse(func())`; Rust has only `File::delete_after_send()` for downloads, so port other `AfterResponse` work to `task::background` or a queued job.
 
 ---
 
@@ -1059,6 +1079,7 @@ Go: `r.OnFinish(func())` runs after the response is written. Rust: no general af
 | `r.Host`, `r.Hostname()` | `request.host()` | |
 | `r.IsSecure()` | `request.is_secure()` | |
 | `r.IP()` -> string | `request.ip()` -> `IpAddr` | type change |
+| `r.IPNetwork()` (an IPv6 address becomes its /64) | `request.ip_network()` | the key both use to throttle guests |
 | `r.Is("admin/*")` | `request.resembles("admin/*")` | rename |
 | `r.FullURLWithQuery(url.Values{..})` / `FullURLWithoutQuery("page")` | `full_url_with_query([("sort","name")])` / `full_url_without_query(["page"])` | |
 | `r.Header.Get("User-Agent")` -> `""` | `request.header("user-agent")` -> `Option<&str>` | "" vs None |
@@ -1066,11 +1087,11 @@ Go: `r.OnFinish(func())` runs after the response is written. Rust: no general af
 | `r.BearerToken()` -> `""` | `request.bearer_token()` -> Option | |
 | `r.Accepts("text/csv")` | `request.accepts(&["text/csv"])` | |
 | `r.Prefers(a, b)` -> `""`; no Accept = first type | `request.prefers(&[a, b])` -> Option | |
-| `r.ExpectsJSON()` | `request.wants_json()` | see below |
+| `r.ExpectsJSON()` / `r.WantsJSON()` | `request.expects_json()` / `request.wants_json()` | same meaning, see below |
 | `r.IsPrefetch()` | `request.prefetch()` | |
 | `r.CookieValue("theme")` -> `""`; `r.Cookie` -> `http.ErrNoCookie` | `request.cookie("theme")` -> `Option<String>` | |
 
-`ExpectsJSON` trap: Go returns true for EVERY api-group route even without an `Accept` header. Rust `wants_json()` is true only when JSON is the most-preferred Accept type. Rust's error renderer uses an internal `expects_json()` and api-group requests still get JSON errors (rust:docs/errors.md), but handler code that branches on `wants_json()` behaves differently for curl-style clients with no Accept header.
+`expects` is true for EVERY api-group route, even without an `Accept` header; `wants` is true only when JSON is the most-preferred Accept type. Port each to its own twin: a Go `ExpectsJSON()` rewritten as Rust `wants_json()` changes the answer for a client with no `Accept` header.
 
 ### 3.2 Body binding
 
@@ -1088,8 +1109,8 @@ let input: CreatePost = request.parse()?;
 ```
 
 - Biggest binding trap: a Go struct field silently becomes its zero value when missing; a Rust non-`Option` field is a 422 "required" error. Checkbox bools need `#[serde(default)]`. Use `Option<T>` for nullable/optional.
-- Query: Go `r.Query[T]()` / `r.QueryInto(&f)` with an optional `Rules()`; Rust `#[laravel::query]` struct with `#[default]` / `#[default = 1]`, extractor `Query<T>` or `request.query::<T>().await?`. Missing required query field = 400 (not 422) on both, HTML error page for browsers, JSON otherwise.
-- Raw JSON: Go `r.JSON[T]()` / `JSONInto`: 400 on empty or malformed. Rust `request.json()?`: 400 when not JSON, 422 when the JSON does not fit (e.g. "The 1.sku field is required."). Rust `Json<T>` extractor: 415 when Content-Type is not JSON (rust:crate/laravel-rust-http-0.1.4/src/http/json.rs doc comment). Go has no 415.
+- Query: Go `r.Query[T]()` / `r.QueryInto(&f)` with an optional `Rules()`; Rust `#[laravel::query]` struct with `#[default]` / `#[default = 1]`, extractor `Query<T>` or `request.query::<T>().await?`. Missing required query field = 400 (not 422) on both, HTML error page for browsers, JSON otherwise. But a Go field is required only with `rule.Required` in `Rules()`; without it `?page=x` and a missing `page` are silently `0` with a 200, where a plain Rust field answers 400.
+- Raw JSON: Go `r.JSON[T]()` / `JSONInto`: 400 on empty or malformed JSON, and on a value of the wrong type. Rust `request.json()?`: 400 when not JSON, 422 when the JSON does not fit (e.g. "The 1.sku field is required."). Rust `Json<T>` extractor: 415 when Content-Type is not JSON (rust:crate/laravel-rust-http/src/http/json.rs doc comment). Go has no 415.
 - Raw bytes: Go `io.ReadAll(r.Body)` (empty for multipart); Rust `request.content()` -> Option (None for multipart).
 - Old input: Go `r.Session().OldInput("email")` -> `(v, ok)`, `web.Back().WithInput()`; Rust `request.old::<String>("email")` -> Option, `Redirect::back().with_input(&request)`.
 - Input in middleware: Go `r.BindInto`, `r.Transform(func(key string, value any) any)`; Rust `request.load_input().await?` then `parse()`, `request.transform_input(|input| ..)` over a `serde_json` map.
@@ -1133,16 +1154,16 @@ return Created(post);  return NoContent;
 // mixed return types: -> laravel::Result<Response> and .into_response()
 ```
 
-- `web.JSON` calls `json.Marshal` and renders a 500 if encoding fails (go:src/web/response.go L62-96). Rust `Json` uses `serde_json::to_vec`; a serialize error becomes a reported 500.
+- `web.JSON` calls `json.Marshal` and renders a 500 if encoding fails (go:src/web/response.go `Text`, `HTML`). Rust `Json` uses `serde_json::to_vec`; a serialize error becomes a reported 500.
 - `WithHeader` replaces; use `res.Header.Add` to append. Rust `.with_header` / `.with_headers([..])`.
 
 ### 4.2 JSON encoding: bytes that change
 
-Go: `encoding/json/v2`, `json.Marshal(v)` with NO options (go:src/web/response.go L78). Defaults (go:std/encoding/json/v2/options.go, jsontext/options.go):
+Go: `encoding/json/v2` with `Deterministic(true)` (go:src/web/response.go `JSON`, go:src/internal/modelstate/json.go `JSON`). The other defaults come from go:std/encoding/json/v2/options.go:
 
-| Behavior | Go json/v2 default | Rust serde_json (features `preserve_order`, `arbitrary_precision`) |
+| Behavior | Go `web.JSON` | Rust serde_json (feature `preserve_order`) |
 |---|---|---|
-| `map[string]any` / `HashMap` key order | RANDOM: unsorted unless `Deterministic(true)` (go:std/encoding/json/v2/arshal_default.go L866). json v1 sorted; v2 does not | `json!` / `Value` maps keep insertion order; `HashMap` random; `BTreeMap` sorted |
+| `map[string]any` / `HashMap` key order | sorted by key. A plain `json.Marshal` from json/v2 in your own code is still RANDOM | `json!` / `Value` maps keep insertion order; `HashMap` random; `BTreeMap` sorted |
 | struct field order | declaration order | declaration order |
 | nil slice | `[]` (FormatNilSliceAsNull false) | `Vec` has no nil; `Option<Vec>` None -> `null` |
 | nil map | `{}` | `Option<Map>` None -> `null` |
@@ -1153,11 +1174,12 @@ Go: `encoding/json/v2`, `json.Marshal(v)` with NO options (go:src/web/response.g
 | float `1.0` | `1` | `1.0` (serde_json writes the `.0`) |
 | omit rules | `omitempty` = empty JSON value; `omitzero` = Go zero value | `skip_serializing_if` |
 | hidden model fields | `json:"-"` | `#[serde(skip)]` |
+| a time in the server's zone | `date.Now(r)` has the server's offset: `..-03:00` | `laravel::now()` is a `ZonedDateTime` and writes `..+00:00[UTC]`, which most clients can't parse: return a `Timestamp` (`..Z`) |
 
-Evidence: rust `laravel-rust-0.1.4/Cargo.toml` L453, L504-505 (serde_json features; also enabled in core, http, client, cache crates).
+Evidence: rust workspace `Cargo.toml` (serde_json features); the key order, null, HTML, float and time rows were run.
 
 Consequences for a porter:
-- A Go handler returning `map[string]any{..}` sends keys in a different order on every request; Rust `json!` sends them in source order. Clients that diff bytes or hash bodies (ETag over JSON, snapshot tests, signatures) see changes. Port Go maps to structs or `json!` in a fixed order; port Rust `json!` to a Go struct if order matters.
+- A Go handler returning `map[string]any{..}` sends its keys sorted; Rust `json!` sends them in source order. Clients that diff bytes or hash bodies (ETag over JSON, snapshot tests, signatures) see changes. Port a Go map to a `BTreeMap` or a `json!` with sorted keys; port Rust `json!` to a Go struct if order matters.
 - `f64` values that are whole numbers: Go `1`, Rust `1.0`. Snapshot tests and strict clients notice. Use integer types where the value is integral.
 - Go nil slices are `[]`, so Go APIs never emitted `null` for an empty list. A Rust `Option<Vec<T>>` that is None emits `null`: keep `Vec<T>` (empty) for list fields.
 
@@ -1201,7 +1223,7 @@ Both default to 302; with Inertia, 302 becomes 303 after PUT/PATCH/DELETE on bot
 | `web.Download(path, name)` | `File::download(path).name(name)` |
 | `web.File(path)` | `File::new(path).content_type(..)` |
 | `web.DiskFile`, `web.DiskDownload` | storage helpers (see storage section) |
-| `web.Attachment(name, io.Reader)` | `Download::new(name, contents)`, `Download::stream`, `Download::try_stream` |
+| `web.Attachment(name, io.Reader)`, `web.StreamDownload(name, func(w io.Writer) error)` | `Download::new(name, contents)`, `Download::stream`, `Download::try_stream` |
 | (none) | `File::delete_after_send()` |
 | `web.Stream(func(w io.Writer) error)` (text/plain) | `Streamed::channel(async \|sender\| ..).content_type(..)`, `Streamed::new(stream)` |
 | `web.StreamJSON(iter)`, `web.JSONStream[T]{Items, Key}.Response()` | `JsonStream::try_new(cursor).key("users")` |
@@ -1226,14 +1248,14 @@ web.Invalid("email", "That email is banned.")
 ```
 
 ```rust
-let post = Post::find(id).await?;                   // ? into laravel::Error
+let post = Post::find_or_fail(id).await?;           // ? into laravel::Error, 404
 laravel::abort!(404);  laravel::abort!(409, "seat {} taken", n);
 return Err(laravel::abort(429).with_header("Retry-After", "60"));
 laravel::abort_with(503, "Down for maintenance");
 laravel::abort_unless(user.is_admin, 403)?;  laravel::abort_if(cond, 403)?;
 let x = maybe.or_abort(404)?;
 laravel::Error::new(409, e);  laravel::Error::msg("..");
-#[derive(thiserror::Error, Debug, Status)] #[status(409)] struct Taken;
+#[derive(thiserror::Error, Debug, Status)] #[error("taken")] #[status(409)] struct Taken;
 something().context("loading invoice")?;
 invalid!(email => "That email is banned.");
 ```
@@ -1241,8 +1263,8 @@ invalid!(email => "That email is banned.");
 ### 5.2 Response bodies
 
 JSON error body:
-- Go: `map[string]any{"message", "errors"?, "error"?, "trace"?}` (go:src/web/error.go L580-595) marshalled by json/v2: key order RANDOM. Debug 5xx adds `error` (Go type name) and `trace` (stack lines).
-- Rust: `json!({"message": ..})` (preserve_order: `message` first); debug 5xx adds `error` (type name), `file`, `line`, `causes` (array) (rust:crate/laravel-rust-http-0.1.4/src/errors/mod.rs L417-450).
+- Go: `{"errors"?, "error"?, "message", "trace"?}` (go:src/web/error.go `errorJSON`), keys sorted. Debug 5xx adds `error` (Go type name) and `trace` (stack lines).
+- Rust: `json!({"message": ..})` (preserve_order: `message` first); debug 5xx adds `error` (type name), `file`, `line`, `causes` (array) (rust:crate/laravel-rust-http/src/errors/mod.rs `render`).
 - 5xx message is `"Server Error"` on both, unless the error came from `web.Abort`/`web.Abortf`/a `web.Error` without `Err` (Go) or `abort_with`/an abort (Rust). 4xx shows the message of the error that set the status, without context wrapping.
 - HTML error pages: status + reason phrase, except 403 shows the message. Views `resources/views/errors/404.html`, fallbacks `4xx.html`/`5xx.html`. Go view data is `web.ErrorPage{Status, Title, Message}`; Rust templates get `status` and `message`.
 
@@ -1250,21 +1272,22 @@ Missing-model 404 (byte difference in production):
 
 | | Go | Rust |
 |---|---|---|
-| non-debug | `{"message":"Not Found"}` | `{"message":"No query results for model `Post` with the key `42`."}` |
-| debug | `db: no row in posts matched the query` | same as non-debug |
-| `first_or_fail` | same as above | `No query results for model `Post`.` |
+| `FromRoute` / handler arg `post: Post` | `{"message":"Not Found"}` | `{"message":"Not Found"}` |
+| `model.Find` / `Post::find_or_fail(42)` | `{"message":"Not Found"}` | `{"message":"No query results for model `Post` with the key `42`."}` |
+| `First` / `first_or_fail` | `{"message":"Not Found"}` | `No query results for model `Post`.` |
+| with `APP_DEBUG=true` | `db: no row in posts matched the query` | no change |
 | query builder | | `No query results.` |
 
-Evidence: go:src/db/db.go L888-906 (`NotFoundError` is `sql.ErrNoRows`), go:src/web/error.go L533-550 (`PublicMessage` maps ErrNoRows to the reason phrase outside debug); rust:crate/laravel-rust-database-0.1.4/src/model/mod.rs L328-360, db/builder/execute.rs L27. Rust leaks the model name and key to clients in production; Go does not.
+Evidence: go:src/db/db.go `NotFoundError`, `Error` (`NotFoundError` is `sql.ErrNoRows`), go:src/web/error.go `PublicMessage`, `case` (`PublicMessage` maps ErrNoRows to the reason phrase outside debug); rust:crate/laravel-rust-database/src/model/mod.rs `ModelNotFound`, `new`, db/builder/execute.rs. `find_or_fail` and `first_or_fail` show the model name and key to clients in production; Go never does. `Post::find(id).await?` is an `Option<Post>`, not a 404.
 
 ### 5.3 Handler configuration
 
 ```go
 Errors: web.Errors{
-    Ignore: []error{..}, Report: func(..) {..}, Render: func(..) *web.Response {..},
+    Ignore: func(err error) bool {..}, Report: func(..) {..}, Render: func(..) *web.Response {..},
     Respond: func(..) *web.Response {..}, DontFlash: []string{"password"},
 }
-status := web.StatusOf(err); msg := web.PublicMessage(err, debug)
+status := web.StatusOf(err); msg := web.PublicMessage(r, err)
 r.Report(err); laravel.Report(ctx, err)
 ```
 
@@ -1280,6 +1303,7 @@ laravel::report(err);
 ```
 
 - Panics become 500 on both.
+- 405 (run): Go's `Respond` sees the `Allow` header. Rust adds it after `errors.respond`, so a body that lists the allowed methods goes in a global middleware (`middleware.append`), where the 405 has its header but no rendered body yet.
 - Inertia error page: Go `inertia.Middleware{ErrorPage: "Error"}`; Rust `fn error_page(&self) -> Option<&str>`.
 
 ---
@@ -1295,21 +1319,21 @@ func (f *StorePost) Rules() validation.Rules {
         rule.Field(&f.Title, rule.Required, rule.Max(255), model.Unique[models.Post]("title")),
         rule.Field(&f.Body, rule.Max(5000)).Label("post body"))
 }
-func (StorePost) Authorize(r *web.Request) error { return auth.Allow(user != nil) } // optional
+func (StorePost) Authorize(r *web.Request) error { return auth.Authenticated(r) } // optional
 in, err := r.Validate[StorePost]()              // r.ValidateIn[StorePost]("login") for a bag
 ```
 
 ```rust
 #[laravel::input]
-#[validate(authorize(PostPolicy::create))]       // REQUIRED: anyone | authenticated | authorize(..)
+#[validate(authorize(PostPolicy::create), rules = Self::rules)]  // REQUIRED: anyone | authenticated | authorize(..)
 pub struct StorePost {
     #[validate(required, max_length(255), unique(Post::title))] title: String,
     #[validate(max_length(5000), label = "post body")] body: Option<String>,
 }
 pub async fn store(Valid(input): Valid<StorePost>) -> ..
 // or: request.validate::<StorePost>().await? with ValidationError::Invalid / ::Failed
-impl ValidatesRequest for StorePost {
-    async fn authorize(request: &Request) -> laravel::Result<bool> { .. }
+// rules that need the request; leave `rules = ..` out when there are none
+impl StorePost {
     async fn rules(&self, request: &Request, rules: Rules) -> laravel::Result<Rules> {
         Ok(rules.field("title", [Rule::max_length(100)]))   // ADDS to the field rules
     }
@@ -1317,9 +1341,9 @@ impl ValidatesRequest for StorePost {
 ```
 
 - Authorization: optional in Go, mandatory in Rust (compile error without `anyone`, `authenticated`, `authorize(..)` or a `ValidatesRequest` impl). `authenticated` on a guest gives the Authenticate redirect or 401.
-- Order is the same: authorize, decode input, run rules (go:docs/validation.md L439+; rust:crate/laravel-rust-http-0.1.4/src/validation/request.rs L53, L90). Denied = 403 "This action is unauthorized." on both.
+- Order is the same: authorize, decode input, run rules (go:docs/validation.md #request-hooks+; rust:crate/laravel-rust-http/src/validation/request.rs `json`, `validate`). Denied = 403 "This action is unauthorized." on both.
 - Go `Rules(r *web.Request) (validation.Rules, error)` may read the request; Rust does the same in `ValidatesRequest::rules`.
-- Missing/null: Go rules skip a missing, blank or null value; a non-pointer field gets the zero value, a pointer means nullable. Rust rules skip null only on `Option` fields; a non-`Option` field that is missing or null fails "required" at decode (rust:crate/laravel-rust-http-0.1.4/src/validation/typed.rs L475, L1300).
+- Missing/null: Go rules skip a missing, blank or null value; a non-pointer field gets the zero value, a pointer means nullable. Rust rules skip null only on `Option` fields; a non-`Option` field that is missing or null fails "required" at decode (rust:crate/laravel-rust-http/src/validation/typed.rs `mismatch`, `at`).
 - `validation.Sometimes[T]` (`.Present`, `.Value`, `.Get()`) = `Sometimes<T>` (`Missing`/`Present`, `present()`, `is_missing()`, `is_null()`).
 - Error bags: Go `r.ValidateIn[T]("login")`; Rust `#[validate(anyone, form = "login")]`. The `_form` hidden field works on both.
 
@@ -1332,7 +1356,8 @@ impl ValidatesRequest for StorePost {
 | `Max(n)` on slice | `max_items(n)` |
 | `Size(12)` | no `size`: `min_length(12), max_length(12)` |
 | `Between(0, 5)` | `between(0.0, 5.0)` (numeric) |
-| `In(..)`/`NotIn(..)` | `one_of(..)`/`not_one_of(..)` (compares serde names) |
+| `In(..)`/`NotIn(..)` | `one_of([..])`/`not_one_of([..])` (an array; compares serde names) |
+| `Contains(..)`/`DoesntContain(..)` | `contains([..])`/`doesnt_contain([..])` |
 | `Same(&f.X)`, `GT/GTE/LT/LTE(&f.X)` | `same(x)`, `gt(x)`, `gte(x)`, `lt(x)`, `lte(x)` |
 | `Decimal(2)`, `DecimalBetween(2, 4)` | `decimal(2)`, `decimal(2, 4)` |
 | `MultipleOf(n)` | `multiple_of(n)` |
@@ -1343,7 +1368,7 @@ impl ValidatesRequest for StorePost {
 | `AfterToday`, `TodayOrAfter`, .. | `after_today`, `today_or_after`, .. |
 | `Bail` | `bail` |
 | `Each(..).Label("tag")` | `each(..).label("tag")` |
-| `Distinct` inside `Each` | `distinct` on the field |
+| `Distinct` inside `Each` | `distinct` on the list field, `distinct(email)` for one field of each item |
 | `rule.Field(..).Label("email address")` | `label = "email address"` |
 | `rule.Required.Message("..")` | `required.message("..")` |
 | `.Invalid("..")` (type-mismatch message) | `invalid = ".."` |
@@ -1351,9 +1376,9 @@ impl ValidatesRequest for StorePost {
 
 ### 6.3 Messages and the 422 body
 
-- Catalogs match Laravel PHP English wording on both (go:src/validation/messages.go L124+; rust:crate/laravel-rust-http-0.1.4/src/validation/messages.rs `default()`): "The :attribute field is required.", "The :attribute has already been taken.", "The selected :attribute is invalid.", "The :attribute field confirmation does not match.", "The :attribute field must be an integer.", "The :attribute field must not be greater than :max characters.", "The :attribute field must be at least :min.".
-- Default labels: snake_case and camelCase both become lowercase words; list paths stay as written (Go `defaultLabel` messages.go L94-113; Rust `path.snake().replace('_', " ")` messages.rs L140).
-- 422 JSON: `{"message":"<first> (and N more error[s])","errors":{"field":["..",..]}}`, nested keys dotted (`items.0.sku`). Summary message identical (go:src/web/error.go L185-203; rust:crate/laravel-rust-http-0.1.4/src/validation/invalid_input.rs L137-150). `errors` itself is ordered on both (Go `validation.Errors` MarshalJSONTo, go:src/validation/validation.go L113, L156; Rust `IndexMap<String, Vec<String>>` invalid_input.rs L49-53). Only the top-level `message`/`errors` order differs (Go random, Rust `message` first).
+- Catalogs match Laravel PHP English wording on both (go:src/validation/messages.go `messages`+; rust:crate/laravel-rust-http/src/validation/messages.rs `default()`): "The :attribute field is required.", "The :attribute has already been taken.", "The selected :attribute is invalid.", "The :attribute field confirmation does not match.", "The :attribute field must be an integer.", "The :attribute field must not be greater than :max characters.", "The :attribute field must be at least :min.".
+- Default labels: snake_case and camelCase both become lowercase words; list paths stay as written (Go `defaultLabel` messages.go `defaultLabel`; Rust `path.snake().replace('_', " ")` messages.rs `display_name`).
+- 422 JSON: `{"message":"<first> (and N more error[s])","errors":{"field":["..",..]}}`, nested keys dotted (`items.0.sku`). Summary message identical (go:src/web/error.go `Error`; rust:crate/laravel-rust-http/src/validation/invalid_input.rs `fmt`). `errors` itself is ordered on both (Go `validation.Errors` MarshalJSONTo, go:src/validation/validation.go `Errors`, `MarshalJSONTo`; Rust `IndexMap<String, Vec<String>>` invalid_input.rs `InvalidInput`). Only the top-level order differs (Go `errors` first, Rust `message` first).
 - Delivery is the same: web form -> redirect back + flashed errors/old input; Inertia -> `errors` prop; JSON/api -> 422; browser without a session -> 422 page.
 
 ---
@@ -1365,28 +1390,28 @@ impl ValidatesRequest for StorePost {
 Config is the same on both: `SESSION_DRIVER` (cookie if unset; skeleton uses database; also redis, file, memory), `SESSION_LIFETIME` 120, `SESSION_ENCRYPT`, `SESSION_COOKIE`, `SESSION_DOMAIN`, `SESSION_SAME_SITE` lax, `SESSION_EXPIRE_ON_CLOSE`, `SESSION_CONNECTION`, `SESSION_TABLE`, lottery 2/100.
 
 - `SESSION_SECURE_COOKIE` default: Go = request arrived over HTTPS; Rust = `APP_URL` is https. Behind a TLS-terminating proxy with an http `APP_URL`, Rust cookies lose `Secure`.
-- Table `sessions` identical: `id` string PK, `user_id` bigint nullable index, `ip_address` string(45), `user_agent` text, `payload` longtext, `last_activity` timestamp index (go:src/session/migration.go L26-31; rust:docs/session.md).
+- Table `sessions` identical: `id` string PK, `user_id` bigint nullable index, `ip_address` string(45), `user_agent` text, `payload` longtext, `last_activity` timestamp index (go:src/session/migration.go `CreateTable`; rust:docs/session.md).
 
 Payload format does NOT match:
 
-| | Go (go:src/session/session.go L59-66) | Rust (rust:crate/laravel-rust-http-0.1.4/src/session/mod.rs L116-389) |
+| | Go (go:src/session/session.go `payload`) | Rust (rust:crate/laravel-rust-http/src/session/mod.rs `bind`, `store`) |
 |---|---|---|
 | shape | `{"token","data":{..},"flash_new":[],"flash_old":[],"previous_url"}` | flat attributes map |
 | CSRF token | `token` | `_token` |
 | flash | `flash_new`, `flash_old` | `_flash.new`, `_flash.old` |
 | previous URL | `previous_url` | `_previous.url` |
-| auth user | `data` -> `_auth.web.id` | `_auth.web` nesting |
-| cookie driver payload | `{"id","session","expires"}` (go:src/middleware/session.go ~L125-150) | `{"id"(default ""),"data":{..},"expires"}` (session/middleware.rs L52-57, L270-285) |
-| invalid UTF-8 | allowed (`jsontext.AllowInvalidUTF8(true)`, session.go L39) | n/a |
+| auth user | `data` -> `_auth.web.id`, a string | `_auth.web.id`, a number for integer keys |
+| cookie driver payload | `{"id","session","expires"}` (go:src/middleware/session.go `cookiePayload`, `load`) | `{"id"(default ""),"data":{..},"expires"}` (session/middleware.rs `CookiePayload`, `encode`) |
+| invalid UTF-8 | allowed (`jsontext.AllowInvalidUTF8(true)`, session.go `Handle`) | n/a |
 
 Cutover result: every user is logged out, CSRF tokens and flashed data are lost. Plan a forced re-login or drain sessions.
 
-API: Go `r.Session()` with `Value[T](k)` -> `(v, ok)`, `Get`, `Has`, `Exists`, `Pull[T]`, `All`, `Put`, `Flash`, `Reflash`, `Keep`, `Now`, `Forget`, `Flush` (keeps the CSRF token), `Regenerate`, `Invalidate`, `PreviousURL()`, `r.HasSession()`; custom stores implement `session.Store` (`Read`, `Write`, `Destroy`). Rust: `request.session()?` with `previous_url()` (rust:docs/urls.md) and `request.old::<T>(k)`; check rust:docs/session.md for the rest before porting.
+API: the same methods with the same names, and both read `settings.theme` with dot notation. Go `r.Session()` with `Value[T](k)` -> `(v, ok)`, `Get`, `Has`, `Exists`, `Pull[T]`, `All`, `Put`, `Flash`, `Reflash`, `Keep`, `Now`, `Forget`, `Flush` (keeps the CSRF token), `Regenerate`, `Invalidate`, `PreviousURL()`, `r.HasSession()`; custom stores implement `session.Store` (`Read`, `Write`, `Destroy`). Rust: a `session: Session` argument or `request.session()?`; `get::<T>(k)` and `pull::<T>(k)` return an `Option`, old input is `request.old::<T>(k)`.
 
 ### 7.2 Encrypted cookies
 
-- Same Laravel-compatible scheme: value = encrypt(hex(HMAC-SHA1(key, name + "v2")) + "|" + value); decryption tries every key (go:src/cookie/cookie.go L70-99; rust:crate/laravel-rust-http-0.1.4/src/cookie/mod.rs L193-216). Survives the cutover given the same `APP_KEY`/previous keys and the same crypt payload (see the encryption section).
-- Set-Cookie escaping: Go `cookie.Escape` percent-encodes all but unreserved characters (cookie.go L101-130); Rust uses the `cookie` crate's `.encoded()` (mod.rs L102, L248). Exact encoding set not compared.
+- Same Laravel-compatible scheme: value = encrypt(hex(HMAC-SHA1(key, name + "v2")) + "|" + value); decryption tries every key (go:src/cookie/cookie.go `Encrypt`, `Decrypt`; rust:crate/laravel-rust-http/src/cookie/mod.rs `encrypt_value`, `decrypt_value`). Survives the cutover given the same `APP_KEY`/previous keys and the same crypt payload (see the encryption section).
+- Set-Cookie escaping: Go `cookie.Escape` percent-encodes all but unreserved characters (cookie.go `Escape`); Rust uses the `cookie` crate's `.encoded()` (mod.rs `decrypt`, `non_ascii_values_are_encrypted`). Measured: the same except `+`, which Go writes as `%2B` and Rust leaves as `+`.
 - Except lists: `EncryptCookies{Except: []string{"theme"}}` = `EncryptCookies::except(["theme"])`.
 - Tampered or undecryptable: Go `r.Cookie` -> `ErrNoCookie`, `CookieValue` -> `""`; Rust `None`.
 - Forever = 400 days on both. Defaults inherit Path, Domain, Secure, SameSite from session config, HttpOnly on.
@@ -1394,7 +1419,7 @@ API: Go `r.Session()` with `Value[T](k)` -> `(v, ok)`, `Get`, `Has`, `Exists`, `
 
 ### 7.3 CSRF
 
-- Same mechanism: `Sec-Fetch-Site: same-origin` passes; otherwise the session token via `_token`, `X-CSRF-TOKEN`, or the `XSRF-TOKEN` cookie echoed back in `X-XSRF-TOKEN`. GET/HEAD/OPTIONS exempt. Failure = 419 on both.
+- Same mechanism: `Sec-Fetch-Site: same-origin` passes; otherwise the session token via `_token`, `X-CSRF-TOKEN`, or the `XSRF-TOKEN` cookie echoed back in `X-XSRF-TOKEN`. GET/HEAD/OPTIONS exempt. Failure = 403 on both, "CSRF token mismatch." in JSON, with the header `X-CSRF-Error: token-mismatch`. JavaScript that checks for a 419 must check that header.
 - Go `middleware.ValidateCSRFToken{Except, AllowSameSite}`, templates `{{csrfField}}`, `{{csrfToken}}`. Rust `PreventRequestForgery::new().except([..]).allow_same_site()`, templates `{{ csrf_field() }}`, `{{ csrf_token() }}`.
 - Tokens do not carry over (session payload, 7.1).
 
@@ -1421,10 +1446,11 @@ rate_limit::check(..); rate_limit::hit(..); rate_limit::clear(..);
 // TooManyAttempts: retry_after(), headers()
 ```
 
-- Same token bucket, same headers `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `Retry-After` on 429, same message "Too Many Attempts." (go:src/rate/rate.go L120; rust:crate/laravel-rust-cache-0.1.4/src/rate_limit.rs L133).
-- Same cache key: `"rate_limit:" + hex(sha256(key)[:16])` (go rate.go L229-232; rust rate_limit.rs L246-249). Stored bucket value format not compared; assume counters reset at cutover.
+- Same token bucket, same headers `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `Retry-After` and `X-RateLimit-Reset` on 429, same message "Too Many Attempts." (go:src/rate/rate.go `Error`; rust:crate/laravel-rust-cache/src/rate_limit.rs `remaining`).
+- Same cache key: `"rate_limit:" + hex(sha256(key)[:16])` (go rate.go `cacheKey`; rust rate_limit.rs `cache_key`). The stored value is NOT the same (Go a list of `{span, full}`, Rust one number), so in a shared cache the other app answers **500** for a key that the first app wrote (run, both directions). Give the target its own `CACHE_PREFIX`: the counters start again and the errors are gone.
 - Go `TooManyAttemptsError.On(field, msg)` (turn a limit into a field validation error with `:seconds`) has no Rust equivalent found; build it with `invalid!` and `retry_after()`.
 - Throttled queue jobs are released on both.
+- Session login (`auth.Attempt` / `auth.attempt`) is limited to five tries per minute for each login and IP network on both, with no middleware: a 422 on the email field, 429 for JSON. An older app may not have had it.
 
 ---
 
@@ -1438,12 +1464,12 @@ httpclient.JSON(v).Post(ctx, url); httpclient.Form(url.Values{..}).Post(ctx, url
 httpclient.Attach("file", httpclient.AttachFile(path).As("a.pdf").WithMime("application/pdf"))
 httpclient.BaseURL("https://api.github.com").URLParameters("owner", "laravel")
 httpclient.RetryWhen(func(err error, attempt int) bool {..}).TotalTimeout(d).EnsureSuccessful()
-httpclient.Stream(ctx, method, url); httpclient.Events(body)
+httpclient.Stream(ctx, method, url); httpclient.Events(res.Body)
 ```
 
 ```rust
 let res = client::get(url).token(tok).accept_json().timeout(5.seconds())
-    .retry(3, Backoff::exponential(100.millis())).await?;
+    .retry(3, Backoff::exponential(100.milliseconds())).await?;
 let user: User = client::get(url).await?.json::<User>()?;
 client::post(url).json(&v).await?; client::post(url).form([("a","b")]).await?;
 client::post(url).attach("file", Attachment::from_path(p).named("a.pdf").mime("application/pdf"))
@@ -1461,7 +1487,7 @@ client::base_url("https://api.github.com").url_parameters([("owner","laravel")])
 | `httpclienttest.New(client).Respond(pattern, resp)`, `httpclienttest.FailedConnection()` | `client::fake().with(pattern, resp)`, `client::failed_connection()` |
 
 - Defaults the same: 30s timeout, 10s connect timeout.
-- `User-Agent` differs: Go `Laravel-Go` (go:src/httpclient/client.go L98, L132); Rust `Laravel-Rust/<version>` (rust:crate/laravel-rust-client-0.1.4/src/service.rs L37). Upstreams that allowlist or log by UA notice.
+- `User-Agent` differs: Go `Laravel-Go` (go:src/httpclient/client.go `Options`, `New`); Rust `Laravel-Rust/<version>` (rust:crate/laravel-rust-client/src/http/client/service.rs). Upstreams that allowlist or log by UA notice.
 - Error text differs: Go "httpclient: the request to URL returned 404 Not Found: body"; Rust "the HTTP request to URL returned 404 Not Found: body". Log alerts that match on it need updating.
 
 ---
@@ -1492,7 +1518,7 @@ errors.render(|invalid: &InvalidSignature, _req, status| {
 });
 ```
 
-- Signed URLs survive: both test suites verify the same Laravel-signed fixture `http://localhost/invoices/1?expires=2000000000&signature=f3721b4d...` (go:src/urls/signed_test.go L13-16; rust:crate/laravel-rust-http-0.1.4/src/routing/signed.rs L305-306). HMAC-SHA256 with `APP_KEY`, params `expires` and `signature`, `APP_SIGNED_URL_IGNORE` on both (rust:docs/urls.md L239-253). Links already emailed keep working as long as paths and `APP_URL` are unchanged.
+- Signed URLs survive: both test suites verify the same Laravel-signed fixture `http://localhost/invoices/1?expires=2000000000&signature=f3721b4d...` (go:src/urls/signed_test.go `TestSignedURLsMatchLaravelClassic`; rust:crate/laravel-rust-http/src/routing/signed.rs `LARAVEL`). HMAC-SHA256 with `APP_KEY`, params `expires` and `signature`, `APP_SIGNED_URL_IGNORE` on both (rust:docs/urls.md #validating-signed-route-requests). Links already emailed keep working as long as paths and `APP_URL` are unchanged.
 - Failure = 403 on both. Asset helper: Go `view.VendorAsset`; Rust `url::vendor_asset("inspire", "inspire.css")`.
 
 ---
@@ -1523,10 +1549,10 @@ errors.render(|invalid: &InvalidSignature, _req, status| {
 | `m.Global.Append(x)` / `m.Web.Append(x)` | `middleware.append(x)` / `middleware.web(\|w\| w.append(x))` |
 | `m.Remove(middleware.ConvertEmptyStrings{})` | `middleware.remove::<ConvertEmptyStringsToNull>()` |
 | `middleware.ValidateCSRFToken{Except: ..}` | `PreventRequestForgery::new().except([..])` |
-| `r.OnFinish(fn)` | (none; queue a job) |
+| `r.AfterResponse(fn)` | (none; `task::background` or a job) |
 | `r.Is("admin/*")` | `request.resembles("admin/*")` |
 | `r.Header.Get(k)` -> `""` | `request.header(k)` -> `Option<&str>` |
-| `r.ExpectsJSON()` | `request.wants_json()` (Accept only) |
+| `r.ExpectsJSON()` / `r.WantsJSON()` | `request.expects_json()` / `request.wants_json()` |
 | `r.Bind[T]()` | `request.parse::<T>()?` (`#[laravel::input]`) |
 | `r.Query[T]()` | `Query<T>` / `request.query::<T>().await?` |
 | `r.JSON[T]()` | `request.json()?` / `Json<T>` |
@@ -1551,7 +1577,7 @@ errors.render(|invalid: &InvalidSignature, _req, status| {
 | `r.Validate[T]()` | `Valid<T>` / `request.validate::<T>().await?` |
 | `r.ValidateIn[T]("login")` | `#[validate(anyone, form = "login")]` |
 | `rule.Max(255)` (string) | `max_length(255)` |
-| `rule.In(..)` | `one_of(..)` |
+| `rule.In(..)` | `one_of([..])` |
 | `rule.DateFormat("02/01/2006")` | `date_format("%d/%m/%Y")` |
 | `validation.Sometimes[T]` | `Sometimes<T>` |
 | `r.Session().OldInput("email")` | `request.old::<String>("email")` |
@@ -1573,66 +1599,66 @@ errors.render(|invalid: &InvalidSignature, _req, status| {
 |---|---|---|---|
 | URL paths, verbs, `_method` spoofing, HEAD on GET | same | same | go:docs/routing.md, rust:docs/routing.md |
 | Route names in templates/redirects | lost: rewrite to handler refs | names must be invented | rust:docs/routing.md (`route!`) |
-| Status codes 404/405/413/415/419/422/429/503 | same, except Rust adds 415 on `Json<T>` with wrong Content-Type | Go never sends 415 | rust:crate/laravel-rust-http-0.1.4/src/http/json.rs |
-| JSON key order for maps | changes: Go random, Rust insertion order | changes | go:std/encoding/json/v2/arshal_default.go L866; laravel-rust-0.1.4/Cargo.toml L504-505 |
+| Status codes 401/403/404/405/413/422/429/503 | same, except Rust adds 415 on `Json<T>` with wrong Content-Type | Go never sends 415 | rust:crate/laravel-rust-http/src/http/json.rs |
+| JSON key order for maps | changes: Go sorted, Rust insertion order | changes | run; go:src/internal/modelstate/json.go `JSON`; workspace Cargo.toml |
 | Struct JSON field order | same (declaration order) | same | both encoders |
 | Empty list encoding | Go nil slice `[]`; Rust `Option<Vec>` None `null` | Rust `Vec` `[]` = Go `[]` | go:std/encoding/json/v2/options.go |
 | Whole-number floats | `1` becomes `1.0` | `1.0` becomes `1` | serde_json vs json/v2 |
 | HTML characters in JSON | not escaped on both | same | `EscapeForHTML` false |
-| 422 body (`message` text, `errors` map, dotted keys) | same bytes except top-level key order | same | go:src/web/error.go L185-203; rust invalid_input.rs L137-150 |
-| Validation message wording | same (Laravel catalog) | same | go:src/validation/messages.go L124+; rust messages.rs |
-| 500 body non-debug `{"message":"Server Error"}` | same | same | go:src/web/error.go L580-595; rust errors/mod.rs L417-450 |
+| 422 body (`message` text, `errors` map, dotted keys) | same bytes except the order: Go `errors`, `message`; Rust `message`, `errors` | same | go:src/web/error.go `Error`; rust invalid_input.rs `fmt` |
+| Validation message wording | same (Laravel catalog) | same | go:src/validation/messages.go `messages`+; rust messages.rs |
+| 500 body non-debug `{"message":"Server Error"}` | same | same | go:src/web/error.go `errorJSON`; rust errors/mod.rs `render` |
 | Debug error keys | `error`,`trace` become `error`,`file`,`line`,`causes` | reverse | same |
-| Missing-model 404 message | `Not Found` becomes `No query results for model ...` | reverse | go:src/db/db.go L888-906; rust database model/mod.rs L328-360 |
-| 403 auth message "This action is unauthorized." | same | same | validation request.rs L53, L90; go:docs/validation.md |
-| `sessions` table schema | same | same | go:src/session/migration.go L26-31; rust:docs/session.md |
-| Session payload (db/redis/file/cookie drivers) | DOES NOT survive: users logged out, CSRF/flash lost | same | go:src/session/session.go L59-66; rust session/mod.rs L116-389 |
+| Missing-model 404 message | route binding: same. `Not Found` from `Find`/`First` becomes `No query results for model ...` | reverse | run; go:src/db/db.go `NotFoundError`, `Error`; rust database model/mod.rs `ModelNotFound`, `new` |
+| 403 auth message "This action is unauthorized." | same | same | validation request.rs `check_input`; go:docs/validation.md |
+| `sessions` table schema | same | same | go:src/session/migration.go `CreateTable`; rust:docs/session.md |
+| Session payload (db/redis/file/cookie drivers) | DOES NOT survive: users logged out, CSRF/flash lost | same | go:src/session/session.go `payload`; rust session/mod.rs `bind`, `store` |
 | Session cookie name/lifetime/SameSite env | same | same | both session.md |
 | `Secure` session cookie default | request-based becomes `APP_URL`-based | reverse | both session.md |
-| Encrypted cookie values | survive (same HMAC-SHA1 prefix + crypt, same `APP_KEY`) | survive | go:src/cookie/cookie.go L70-99; rust cookie/mod.rs L193-216 |
-| Set-Cookie value percent-encoding | not compared | not compared | cookie.go L101-130; mod.rs L102, L248 |
-| CSRF token/headers/cookie names, 419 | same names; tokens lost with sessions | same | both csrf.md |
-| Rate-limit cache key | same (`rate_limit:` + hex sha256[:16]) | same | go:src/rate/rate.go L229-232; rust rate_limit.rs L246-249 |
-| Rate-limit bucket value | not compared; assume reset | same | |
-| Rate-limit headers and "Too Many Attempts." | same | same | rate.go L120; rate_limit.rs L133 |
-| Signed URLs (`expires`, `signature`, HMAC-SHA256) | survive (same fixture verified) | survive | go:src/urls/signed_test.go L13-16; rust routing/signed.rs L305-306 |
-| HTTP client User-Agent | `Laravel-Go` becomes `Laravel-Rust/<v>` | reverse | go:src/httpclient/client.go L98; rust client service.rs L37 |
+| Encrypted cookie values | survive (same HMAC-SHA1 prefix + crypt, same `APP_KEY`) | survive | go:src/cookie/cookie.go `Encrypt`, `Decrypt`; rust cookie/mod.rs `pull`, `forget` |
+| Set-Cookie value percent-encoding | same except `+`: `%2B` becomes `+` | reverse | run; cookie.go `Escape` |
+| CSRF token/headers/cookie names, 403 with `X-CSRF-Error` | same names; tokens lost with sessions | same | both csrf.md |
+| Rate-limit cache key | same (`rate_limit:` + hex sha256[:16]) | same | go:src/rate/rate.go `cacheKey`; rust rate_limit.rs `cache_key` |
+| Rate-limit bucket value | NOT readable: 500 in a shared cache, so use a new `CACHE_PREFIX` | same | run; go:src/rate/rate.go; rust rate_limit.rs |
+| Preflight (`OPTIONS`) answer | 204 becomes 200, and `access-control-max-age: 0` is added | reverse | run |
+| `Content-Type` of a text file served from a disk | `text/plain; charset=utf-8` becomes `text/plain` | reverse | run |
+| Rate-limit headers and "Too Many Attempts." | same | same | rate.go `Error`; rate_limit.rs `remaining` |
+| Signed URLs (`expires`, `signature`, HMAC-SHA256) | survive (same fixture verified) | survive | go:src/urls/signed_test.go `TestSignedURLsMatchLaravelClassic`; rust routing/signed.rs `LARAVEL` |
+| HTTP client User-Agent | `Laravel-Go` becomes `Laravel-Rust/<v>` | reverse | go:src/httpclient/client.go `Options`; rust client service.rs `ConfigureTransport` |
 | HTTP client timeouts 30s / 10s connect | same | same | both http-client.md |
 
 ## NOT FOUND lists
 
 NOT FOUND in Rust (present in Go):
-- Route names: `.Name()`, name prefixes, `urls.Route` by name, `RouteIs` wildcard patterns, `route:list --name`, `route:list --method`.
+- Route names: `.Name()`, name prefixes, `urls.Route` by name, `RouteIs` wildcard patterns, `route:list --name`.
 - `.Where(..)` constraint helpers (`routing.Number`, `Alpha`, `UUID`, `ULID`, `In`, `Matches`).
-- Startup check for ambiguous routes.
 - `{{methodField}}` template helper.
-- `r.OnFinish` (general after-response callbacks).
+- `r.AfterResponse` (general after-response callbacks).
 - `web.WrapMiddleware` for net/http middleware (Rust adapts tower layers instead).
 - A `Size` validation rule.
 - `TooManyAttemptsError.On(field, msg)`.
-- `ExpectsJSON` semantics (true for every api route regardless of Accept).
-- `web.Limits.Fields` counting JSON bodies and query strings (Rust documents the field limit for forms).
+- `web.Limits.Fields` per route, and a field count for JSON and query strings (Rust counts form fields only, `SERVER_MAX_INPUT_VARS`).
 - Data argument on `route.View`.
 - Request-based default for the session cookie `Secure` flag.
 
 NOT FOUND in Go (present in Rust):
 - Handler-identified routes: `route!`, `redirect!`, `Redirect::route(handler, ..)`.
+- Automatic scoping of a nested child to its parent (use `model.Related`, 1.3).
 - `resource!` options `.shallow()`, `.middleware_for(..)`, `.without_middleware_for::<T>(..)`.
 - 415 Unsupported Media Type from the `Json<T>` extractor.
 - Mandatory authorization on validated input (`anyone`/`authenticated`/`authorize(..)`).
 - `File::delete_after_send()`.
-- `Download::stream` / `Download::try_stream`.
-- `rate_limit` nested `Result` (`??`) style; `Throttle::and(..)` composing limits on the middleware value.
+- `rate_limit` nested `Result` (`??`) style.
 - `errors.status::<T>(code)` to map an error type to a status in config.
 - Health route answering 503 when boot failed.
-- `request.route_as::<T>(..)` typed route param lookup returning 404.
+- `request.route_as::<T>(..)` typed route param lookup returning 404, for other types than an integer (`r.PathInt`).
 
 
 ---
 
 # C. Data (database, queries, models, relationships, schema, migrations, factories, seeding, pagination, search, redis)
 
-Headline answer to "can the ported app run against the existing production database unchanged?": **yes on PostgreSQL and MySQL/MariaDB**, provided migration names are kept identical and framework tables keep their default names. **On SQLite, mostly yes, but timestamp text format differs**, so rows written by the two frameworks sort and compare differently (section 6). Neither framework's framework-owned tables are compatible with a **PHP** Laravel database (timestamps instead of unix-int columns; section 5.3).
+Headline answer to "can the ported app run against the existing production database unchanged?": **yes on PostgreSQL and MySQL** (MariaDB was not tried), except for the AI tables (D, section 17), provided migration names are kept identical and the target is configured with the source's framework table names. **On SQLite, mostly yes, but timestamp text format differs**, so rows written by the two frameworks sort and compare differently (section 6.2). What the rows hold (sessions, two-factor, queue payloads) is in section D. Neither framework's framework-owned tables are compatible with a **PHP** Laravel database (timestamps instead of unix-int columns; section 9.3).
 
 ---
 
@@ -1643,23 +1669,25 @@ Headline answer to "can the ported app run against the existing production datab
 | Concern | Go | Rust |
 |---|---|---|
 | Driver selection | `DATABASE_URL` scheme; driver package registered in bootstrap `Drivers: []db.Driver{postgres.Driver}` | Cargo features `database-postgres`, `database-mysql`, `database-sqlite`; URL scheme |
-| Default connection name | `DB_CONNECTION` | `DB_CONNECTION` (via `Database::from_env(env)`) |
+| Default connection name | `DB_CONNECTION`, and the app doesn't boot when that name isn't in `cfg.Database.Connections`; leave it unset for a single `DATABASE_URL` | `DB_CONNECTION` (via `Database::from_env(env)`), `postgres` in the skeleton's `.env.example` |
 | Pool size | `DB_MAX_CONNECTIONS` (default 10) | `ConnectionConfig::new(url).max_connections(20)`; `acquire_timeout` default 30 s |
 | Named connections | `cfg.Database.Connections map[string]config.Connection{URL, MaxConnections, TimePrecision, WriteURL, ReadHosts, Sticky}` | `database.add_connection("reporting", ConnectionConfig::new(url))` in `src/config/database.rs` `#[config::section]` |
-| Time precision | `DB_TIME_PRECISION`, default microseconds (`go:src/config/database.go` L87) | `DB_TIME_PRECISION`, `.time_precision(0)` per connection |
+| PgBouncer and other transaction-mode poolers (parameters run on PostgreSQL 18, without a pooler) | `?default_query_exec_mode=exec` in `DATABASE_URL` | `?statement_cache_capacity=0`. Change it when you copy the URL: Rust ignores Go's parameter without a word, and Go fails every query with Rust's |
+| Time precision | `DB_TIME_PRECISION`, default microseconds (`go:src/config/database.go` `databaseFromEnv`) | `DB_TIME_PRECISION`, `.time_precision(0)` per connection |
 | Session init SQL | `cfg.Database.Init` | `.initialize(sql)` |
 | SQLite create-if-missing | file created if its directory exists: `DATABASE_URL=sqlite:storage/database.sqlite` | needs `?mode=rwc`: `sqlite://storage/app/database.sqlite?mode=rwc` |
-| Replicas | `DB_READ_HOSTS`, `DB_WRITE_URL`, `DB_STICKY`; `db.Writer(r)`, `db.ReadFromWriter(r)`, `middleware.PreventStaleDatabaseReads{}` | `DB_READ_HOSTS`, `DB_WRITE_URL`, `DB_STICKY`; `Endpoint::hosts([...])`, `.read(..)`, `.sticky(true)`, `.use_write_connection()` |
+| Replicas | `DB_READ_HOSTS`, `DB_WRITE_URL`, `DB_STICKY` (on by default); `db.Writer(r)` returns a context, `middleware.PreventStaleDatabaseReads{}` | `DB_READ_HOSTS`, `DB_WRITE_URL`, `DB_STICKY` (on by default); `Endpoint::hosts([...])`, `.read(..)`, `.sticky(true)`, `.use_write_connection()` |
 | Runtime connections | `db.Open(db.Config{...}, postgres.Driver)` | `Inject<DatabaseManager>`: `add_connection`, `remove_connection`, `connect` |
-| Scoped default | not found | `db::using_connection("tenant_42", async {..})` |
+| Lost connection | reconnects and runs the query once more, outside transactions | same, except cursors |
+| Scoped default | pass on the context from `db.Connection(ctx, "tenant_42")` | `db::using_connection("tenant_42", async {..})` |
 
 Evidence: `go:docs/database.md` (Configuration, Read and write connections), `rust:docs/database.md` (Configuration, Using multiple connections, Read and write connections).
 
-The env var names for replicas are the same on both sides, so a deployment's env file carries over.
+The env var names for replicas are the same on both sides, so a deployment's env file carries over. A retried write can apply twice on both: keep the unique indexes.
 
 ### 1.2 Session time zone and driver branching
 
-Both store and read UTC. Go forces it per driver: Postgres session `timezone=UTC`, MySQL `loc=UTC` + `time_zone='+00:00'` + `parseTime`, SQLite `_timezone=UTC` (`go:src/db/` driver packages). Rust runs SQLx sessions in UTC and stores `laravel::time::Timestamp` as UTC (`rust:crate/laravel-rust-database-0.1.4/src/db/neutral/temporal.rs`).
+Both store and read UTC. Go forces it per driver: Postgres session `timezone=UTC`, MySQL `loc=UTC` + `time_zone='+00:00'` + `parseTime`, SQLite `_timezone=UTC` (`go:src/db/` driver packages). Rust runs its sessions in UTC and stores `laravel::time::Timestamp` as UTC (`rust:crate/laravel-rust-database/src/db/temporal.rs`).
 Go `db.From(ctx).Dialect()` -> `db.Postgres`, `db.MySQL`, `db.MariaDB`, `db.SQLite`. Rust `connection.driver()` / `tx.driver()` -> `Driver::Postgres`, `MySql`, `MariaDb`, `Sqlite`. Evidence: `go:docs/migrations.md`, `rust:docs/database.md`.
 
 ---
@@ -1693,16 +1721,16 @@ let total = db::query!("SELECT COUNT(*) FROM users").scalar::<i64>().await?;
 | Insert id | `InsertGetID` (builder) | `insert_returning_id()` (MySQL: no RETURNING, uses last insert id) |
 | Streaming | `db.Cursor[T]` iterator | `.cursor()` / `cursor_as`, `.each(async \|row\| ..)` |
 | Unprepared | `db.Unprepared` | `.unprepared()` |
-| Multiple result sets | `db.SelectSets` | not found |
+| Multiple result sets | `db.SelectSets` | `.select_result_sets()` |
 
 ### 2.2 Value mapping
 
 | Value | Go | Rust |
 |---|---|---|
-| JSON column | `db.JSON[T]{V: ..}`, `db.NewJSON`; API JSON encodes inner value | `#[derive(db::Json)]` / `#[db(json)]`; native JSON on PG/MySQL, text on SQLite |
+| JSON column | `db.JSON[T]{V: ..}`, `db.NewJSON`; API JSON encodes inner value | `#[derive(db::Json)]` / `#[db(json)]`; native JSON on PG/MySQL, text on SQLite; `db::Json<T>` wraps your own type |
 | UUID | `uuid.UUID`, **bound as text on every driver** | `laravel::str::Uuid`, **native `uuid` on Postgres**, text elsewhere |
-| ULID / IP | ULID string tag; `netip.Addr` as text | `Ulid`, `IpAddr` as text |
-| Decimal | `numeric.Decimal` (JSON string, `go:src/numeric/numeric.go` L326) | decimal type serializes as JSON string |
+| ULID / IP | ULID string tag; `netip.Addr` as text | `Ulid` as text, always bound in lowercase (both generate lowercase); `IpAddr`, for `inet` and text columns |
+| Decimal | `numeric.Decimal` (JSON string, `go:src/numeric/numeric.go` `MarshalJSON`) | decimal type serializes as JSON string |
 | Date only | `date.Date` | `civil::Date` |
 | Enum | string type | `#[derive(Enum)]` uses serde names |
 
@@ -1713,7 +1741,7 @@ UUID binding difference is harmless: same stored value in `uuid`, `char(36)` or 
 | Go | Rust |
 |---|---|
 | `db.IsNotFound(err)` | `Option::None` |
-| `db.IsUniqueViolation(err)`; `db.FailureOf(err)` == `db.UniqueViolation`, `db.ForeignKeyViolation`, ... | `db::is_unique_violation(&e)`, `is_foreign_key_violation`, `is_check_violation`, `is_lost_connection` |
+| `db.IsUniqueViolation(err)`; `db.FailureOf(err)` == `db.UniqueViolation`, `db.ForeignKeyViolation`, `db.CheckViolation`, `db.LostConnection` | `db::is_unique_violation(&e)`, `is_foreign_key_violation`, `is_check_violation`, `is_lost_connection` |
 
 ### 2.4 Transactions
 
@@ -1729,7 +1757,7 @@ UUID binding difference is harmless: same stored value in `uuid`, `char(36)` or 
 | Concurrency inside tx | `db.Concurrent` | `task::spawn` queries fail inside a transaction |
 | Ambient join | the tx rides on `ctx` | every query on the tx's connection inside the closure joins, even without `tx` |
 
-Trap: Go's transaction is carried by `ctx`; a helper that receives the outer (non-tx) `ctx` runs outside the transaction. In Rust everything on that connection inside the closure joins implicitly, except spawned tasks (which error). Evidence: `go:docs/database.md` Transactions; `rust:docs/database.md` L~712-830.
+Trap: Go's transaction is carried by `ctx`; a helper that receives the outer (non-tx) `ctx` runs outside the transaction. In Rust everything on that connection inside the closure joins implicitly, except spawned tasks (which error). Evidence: `go:docs/database.md` Transactions; `rust:docs/database.md` Transactions.
 
 ---
 
@@ -1767,11 +1795,11 @@ let total = db::table("orders").sum("total").await?; // Option
 | `Sum` on empty | 0 | `None` |
 | `Avg/Min/Max` | `*T` (nil when empty) | `Option` |
 | `Count` type | int64 | `u64` |
-| Empty NOT IN | n/a | `is_not_in([])` matches every row |
-| `is_today` etc. | n/a | evaluated in UTC |
-| Update/delete with joins/order/limit | errors | supported on model query update/delete |
+| Empty list | `WhereIn` no rows, `WhereNotIn` every row | same for `is_in`, `is_not_in` |
+| `WhereToday` / `is_today` etc. | UTC clock, read when the query runs | UTC clock, read when the condition is built |
+| Update/delete with joins/groups/order/limit | error; filter by a subquery in `WhereIn` | `order_by` and `limit` on model query deletes |
 
-Other renames: `WhereIn`->`is_in`, `WhereDistinctFrom`->`is_distinct_from`, `WhereRaw`/`SelectRaw`->`db::raw!`/`db::expr`, `WhereSub`/`SelectSub`->`db::sub`/`db::exists`, `When`->`when`/`when_some`, `InsertGetID`->`insert_get_id(values!{..}, "id")`, `InsertOrIgnore`->`insert_or_ignore`, `ChunkByID[T](ctx, 100, "id")`->`chunk_by_id::<T>(100, "id")`.
+Other renames: `WhereIn`->`is_in`, `WhereDistinctFrom`->`is_distinct_from`, `WhereRaw`/`SelectRaw`->`db::raw!`/`db::expr`, `WhereSub`/`SelectSub`->`db::sub`/`db::exists`, `Union`->`db::union`, `ForPage`->`for_page`, `When`->`when`/`when_some`, `InsertGetID`->`insert_get_id(values!{..}, "id")`, `InsertOrIgnore`->`insert_or_ignore`, `ChunkByID[T](ctx, 100, "id")`->`chunk_by_id::<T>(100, "id")`.
 
 Evidence: `go:docs/queries.md`, `rust:docs/queries.md`.
 
@@ -1787,7 +1815,7 @@ type Post struct {
     UserID    int64
     Title     string
     Meta      db.JSON[Meta]
-    Secret    crypt.Encrypted `json:"-"`
+    Secret    crypt.Encrypted[string] `json:"-"`
     CreatedAt time.Time
     UpdatedAt time.Time
     User      *User     `model:"belongs_to" json:",omitzero"`
@@ -1799,12 +1827,13 @@ func (Post) TableName() string { return "blog_posts" } // optional
 ```rust
 #[model(table = "blog_posts")]
 pub struct Post {
-    #[key] pub id: i64,
+    #[key] pub id: u64,
     pub title: String,
     #[column("is_admin")] pub admin: bool,
     #[serde(skip)] pub secret: Encrypted<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+    pub user_id: u64,
     #[belongs_to] pub user: BelongsTo<User>,
     #[has_many] pub comments: HasMany<Comment>,
 }
@@ -1824,7 +1853,7 @@ pub struct Post {
 
 ### 4.2 Timestamps
 
-Both auto-set `created_at`/`updated_at` on create and `updated_at` on update; both keep an explicit value. Both truncate to the connection time precision (default 6 digits) and store UTC. Schema `Timestamps()` creates **nullable** `created_at`/`updated_at` on both (`go:src/db/schema_blueprint.go` L415-419; `rust:docs/schema.md`).
+Both auto-set `created_at`/`updated_at` on create and `updated_at` on update; both keep an explicit value. Both truncate to the connection time precision (default 6 digits) and store UTC. Schema `Timestamps()` creates **nullable** `created_at`/`updated_at` on both (`go:src/db/schema_blueprint.go` `Timestamps`; `rust:docs/schema.md`).
 
 ### 4.3 Soft deletes
 
@@ -1838,18 +1867,19 @@ Only the schema column exists on both sides: Go `table.SoftDeletes()`, Rust `tab
 | unknown column string panics | typed columns; unknown column is a compile error |
 | clauses return new values (immutable) | builder by value |
 | `model.Find[Post](ctx, id)` -> `*db.NotFoundError` (404) | `Post::find(id)` -> `Option`; `find_or_fail` -> 404 "No query results for model `Post` with the key `1`." |
-| `First`, `Sole` (`MultipleRowsError`), `FindMany` | `first_where`, `first_or_fail`, `find_many` |
+| `First`, `Sole` (`MultipleRowsError`), `FindMany` | `first_where`, `first_or_fail`, `sole`, `find_many` |
 | `model.Keys`, `Pluck[T]`, `Value[T]` | `.keys()`, `pluck(Post::title)` |
 | `Latest`/`Oldest`, `InOrderOf`, `OrderBySub` | `order_by`, `in_order_of` |
 | `ChunkByID`, `LazyByID`, `Cursor` | `chunk_by_id`, cursor |
 | `model.FromRoute` / `FromRouteBy` | route-bound model extractor with `route_key` |
-| `model.Is(a, b)` | not found |
-| model query `Select` allowed via builder | model queries cannot call `select` |
+| `model.Is(a, b)` | `a.is(&b)` |
+| model query `Select` allowed via builder | model queries cannot call `select`; read one column with `pluck` or `value` |
 
 ### 4.5 Writes and dirty tracking
 
 ```go
-post, err := model.Create(ctx, models.Post{UserID: u.ID, Title: in.Title})
+post := models.Post{UserID: u.ID, Title: in.Title}
+err := model.Create(ctx, &post)
 err = model.Update(ctx, &post, db.Values{"title": in.Title}) // only differing columns
 err = model.Save(ctx, &post)                                  // all columns
 err = model.Delete(ctx, &post)                                // NotFound if already gone
@@ -1868,17 +1898,19 @@ Post::destroy([1, 2, 3]).await?;
 |---|---|---|
 | Update with no change | no query, no hook, no event | nothing runs |
 | Optional field in input | `validation.Sometimes` | `Sometimes<T>` |
-| Write all columns | `model.Save` | not found (update! writes changed only) |
+| Write all columns | `model.Save` | not found (`update!` writes changed only) |
+| Increment | `model.Increment(ctx, &m, "votes", 1)` | `post.increment(Post::votes, 1)`, or `update!(post { votes += 1 })` |
+| Hooks | `Creating`, `Updating`, `Deleting` methods; a wrong signature is an error | `#[model(hooks)]` + `impl Hooks` |
 | Upsert | `Upsert(ctx, rows, []string{"sku"}, "name", "price")` | `upsert` on builder |
-| First-or-create | `FirstOrCreate`, `UpdateOrCreate` (return created bool) | not found under these names in models.md |
+| First-or-create | `model.FirstOrCreate`, `model.UpdateOrCreate` (return created bool) | `User::first_or_create(condition, create!(..))`, `User::update_or_create(..)` |
 
 ### 4.6 Serialization and hidden fields
 
 | Concern | Go | Rust |
 |---|---|---|
 | Hide a field | `json:"-"` | `#[serde(skip)]` |
-| Secrets | `crypt.Encrypted` without `json:"-"` fails encoding at runtime | `PasswordHash`, `RememberToken`, `Encrypted<T>` without `#[serde(skip)]` fail to **compile** |
-| Unloaded relation | `omitzero` on the field drops nil/empty | unloaded relationships skipped automatically |
+| Secrets | `crypt.Encrypted[T]` without `json:"-"` fails encoding at runtime | `PasswordHash`, `RememberToken`, `Encrypted<T>` without `#[serde(skip)]` fail to **compile** |
+| Unloaded relation | `omitzero` on the field drops nil/empty. With `model.Model` embedded in the model, a relation that was loaded but has no row is sent as `null`, as Rust does; without it the key is missing (run) | unloaded relationships skipped automatically, loaded without a row `null` |
 | Key case | `json:"..."` tags (Go default: Field name, so add tags) | snake_case by default; `#[serde(rename_all = "camelCase")]` works |
 | Timestamps | RFC 3339 Nano, `Z`, minimal fraction | jiff Display, `Z`, minimal fraction (e.g. `2005-08-07T23:19:49.123Z`) |
 | Decimals | JSON string | JSON string |
@@ -1900,8 +1932,8 @@ Evidence: `go:docs/models.md`, `rust:docs/models.md`.
 | has one | `model:"has_one"` | `HasOne<Option<T>>` |
 | one of many | `model:"has_one,of_many=latest"` / `of_many=max:price` | `#[has_one(latest_of_many)]`, `#[has_one(of_many(Order::price, max))]` |
 | many to many | `model:"belongs_to_many,table=..,parent_column=..,related_column=.."` | belongs-to-many attr (join table default alphabetical) |
-| through | `model:"has_many_through,through=a.b"` | not verified |
-| polymorphic | `model:"morph_to"`, `model:"morph_many,name=.."` | morph via `#[model(morph = "..")]` |
+| through | `model:"has_many_through,through=a.b"` | `#[has_many_through(Project::environments, Environment::deployments)]` |
+| polymorphic | `model:"morph_to"`, `model:"morph_many,name=.."` | `#[morph_to]`, `#[morph_many(Comment::commentable)]`; stored name via `#[model(morph = "..")]` |
 
 Join table default name is alphabetical singular (`post_tag`) on both. Morph type value defaults to the snake-case model name on both, so stored `*_type` strings are compatible.
 
@@ -1909,9 +1941,11 @@ Join table default name is alphabetical singular (`post_tag`) on both. Morph typ
 
 ```go
 posts, err := model.Query[Post]().With("user", "comments.user").
-    WithQuery("comments", func(q *model.Builder[Comment]) *model.Builder[Comment] { return q.Latest() }).
+    WithWhere("comments", func(q *model.Builder[Comment]) *model.Builder[Comment] { return q.Latest() }).
     WithCount("comments").OrderByCountDesc("comments").Get(ctx)
-tags, err := model.Related[Tag](ctx, &post, "tags")
+tags, err := model.Related[Tag](&post, "tags").Get(ctx)
+err = model.CreateRelated(ctx, &post, &comment, "comments") // relation name last, optional when only one fits
+err = model.AttachTo(ctx, &post, "tags", tag.ID)
 ```
 
 ```rust
@@ -1920,7 +1954,7 @@ let posts = Post::query()
     .order_by(Post::comments.count().desc())
     .get().await?;
 let tags = post.tags().query().order_by(Tag::name).get().await?;
-let users = User::query().has_where(User::posts, |q| q.filter(..)).get().await?;
+let users = User::query().has_where(User::posts, Post::votes.gt(10)).get().await?;
 ```
 
 | Behaviour | Go | Rust |
@@ -1928,11 +1962,14 @@ let users = User::query().has_where(User::posts, |q| q.filter(..)).get().await?;
 | Misspelled relation | runtime panic | compile error |
 | Missing parent on eager load | `nil` pointer | `BelongsTo<User>` (non-Option) **errors**; use `BelongsTo<Option<User>>` |
 | Default ORDER BY on eager loads | none | none |
-| Constrained eager load | `WithQuery("posts", fn)` | `User::posts.query(\|q\| ..)` |
+| Constrained eager load | `WithWhere("posts", fn)` | `.with_where(User::posts, Post::votes.gt(10))` |
+| `Limit` in an eager load | per parent: each user gets up to three posts | per parent |
+| Load later | `model.Load`, `LoadWhere`, `LoadMissing` | `.load`, `load_where`, `load_missing` |
+| Join rows | `Attach`, `AttachMissing`, `Detach`, `Sync`, `Toggle`; `*To` / `DetachFrom` take ids and a name | `attach`, `attach_missing`, `detach`, `sync`, `toggle` |
 
 Order of eager-loaded children is undefined on both unless you order explicitly; do not rely on insertion order when comparing ported responses.
 
-Evidence: `go:docs/model-relationships.md`, `go:src/model/load.go`; `rust:docs/model-relationships.md`, `rust:crate/laravel-rust-database-0.1.4/src/` relation module.
+Evidence: `go:docs/model-relationships.md`, `go:src/model/load.go`; `rust:docs/model-relationships.md`, `rust:crate/laravel-rust-database/src/` relation module.
 
 ---
 
@@ -1946,19 +1983,19 @@ Evidence: `go:docs/model-relationships.md`, `go:src/model/load.go`; `rust:docs/m
 | boolean | `boolean` | `tinyint(1)` | `tinyint(1)` |
 | json / jsonb | `json` / `jsonb` | `json` | `text` |
 | uuid | `uuid` | `char(36)`; **MariaDB: Go `char(36)`, Rust native `uuid`** | `varchar` |
-| ulid | `char(26)` | `char(26)` | `varchar` |
+| ulid | **Go `char(26)`, Rust `varchar(26)`** | `char(26)` | `varchar` |
 | string | `varchar(n)` | `varchar(n)` | `varchar` |
 | decimal | `decimal(t, p)` | `decimal(t, p)` | `numeric` |
 | enum | `varchar(255)` + check | `enum(...)` | `varchar` + check |
 | increments / id | `serial` / `bigserial` | auto_increment | integer primary key |
 | tinyText | **Go `varchar(255)`, Rust `text`** | `tinytext` | `text` |
-| ipAddress | **Go `inet`, Rust `varchar(45)`** | `varchar(45)` | `varchar` |
+| ipAddress | `inet` | `varchar(45)` | `varchar` |
 | macAddress | **Go `macaddr`, Rust `varchar(17)`** | `varchar(17)` | `varchar` |
-| vector | pgvector | Rust errors on MySQL | n/a |
+| vector | pgvector | MariaDB 11.7+ only | n/a |
 
-Evidence: `go:src/db/schema_grammar.go` L555-760; `rust:crate/laravel-rust-database-0.1.4/src/db/schema/compile.rs` L766-910.
+Evidence: `go:src/db/schema_grammar.go` `columnType`; `rust:crate/laravel-rust-database/src/db/schema/compile.rs` `column_type`.
 
-The DDL differences only matter for columns created **after** the port. Existing columns keep their types; both frameworks read and write `inet`/`macaddr`/`varchar` IP and MAC columns as text (Go binds `netip.Addr` as text; Rust binds `IpAddr` as text). A Go-created `inet` column read by Rust as `IpAddr` from text: not verified, test it.
+The DDL differences only matter for columns created **after** the port. Existing columns keep their types; both frameworks read and write `inet` and `varchar` IP columns (`netip.Addr`, `IpAddr`). Two PostgreSQL columns need a check first. Rust binds a `Ulid` as text, and PostgreSQL can't use an index on a Go-made `char(26)` column for that comparison: look at the query plan on a large table. It also binds in lowercase, so on PostgreSQL and SQLite it doesn't find keys that are stored in uppercase (run on SQLite): keep such a column a `String` in Rust, which finds them. Rust has no `macaddr` type: test a Go-made `macaddr` column before you rely on it (not run).
 
 ### 6.2 Timestamp bytes per driver
 
@@ -1968,14 +2005,15 @@ The DDL differences only matter for columns created **after** the port. Existing
 | MySQL/MariaDB | native `datetime(p)`, UTC session | same | yes | yes |
 | SQLite | text `2006-01-02 15:04:05.999999999` (space, no zone, trailing zeros trimmed) | text `YYYY-MM-DDTHH:MM:SS[.fff\|.ffffff\|.fffffffff]+00:00` (`T`, offset, fraction in 3/6/9 groups) | yes, both parse both | **no** |
 
-Evidence: Go `go:src/db/values.go` L97-107 (`bindTime`: `t.Truncate(d.precision)`; SQLite branch `t.UTC().Format("2006-01-02 15:04:05.999999999")`; comment says a zone suffix made equal times compare unequal), read layouts L262-280. Rust `rust:crate/laravel-rust-database-0.1.4/src/db/neutral/temporal.rs` L190-197 (Timestamp write), L182-188 (civil DateTime written with space, no zone), L248-330 (reads text with `T` or space and optional offset, INTEGER unix seconds, REAL julian day).
+Evidence: Go `go:src/db/values.go` `bindTime` (`bindTime`: `t.Truncate(d.precision)`; SQLite branch `t.UTC().Format("2006-01-02 15:04:05.999999999")`; comment says a zone suffix made equal times compare unequal), read layouts `sqliteTimeLayouts`, `parseSQLiteTime`. Rust `rust:crate/laravel-rust-database/src/db/temporal.rs` `timestamp` (Timestamp write), `datetime` (civil DateTime written with space, no zone), `decode_datetime`, `decode_timestamp` (reads text with `T` or space and optional offset, INTEGER unix seconds, REAL julian day).
 
 Consequences on SQLite after a cutover:
 
 - `ORDER BY created_at` interleaves wrongly: at the same date, `'2026-12-02 ...'` (Go row) sorts before `'2026-12-02T...'` (Rust row) regardless of time, because `' '` (0x20) < `'T'` (0x54).
 - `WHERE created_at > ?` with a Rust-bound value against Go-written rows (and vice versa) compares text, not time.
 - Equality on a timestamp never matches across the two formats.
-- Fix options: one-off `UPDATE t SET col = strftime(...)`-style rewrite into the new framework's format, or store civil `DateTime` in Rust (space format, no zone) for columns shared with Go-written history. Postgres/MySQL need nothing.
+- The framework's own tables are hit too (run): in SQL comparisons in Rust, every Go expiry later the same UTC day has passed. Rust ignores Go's cache locks, runs a delayed Go job at once, and deletes live rows: its automatic pruning empties Go's entries out of `cache`, whatever their `CACHE_PREFIX`, and a prune command deletes Go-written rows up to a day too early. Give `auth:prune-tokens` at least its default 24 hours, so that it only deletes expired tokens. Give `queue:prune-batches` and `workflow:prune` a day more than you want to keep: with their default of 24, one that finished minutes ago can go (these two read, not run). In the other direction nothing is lost: Go keeps expired rows longer and leaves due Rust jobs waiting until the next UTC day.
+- Options: read columns shared with Go-written history as civil `DateTime` in Rust (space format, no zone; `=` can still miss, because Go trims the zeros that Rust keeps in a fraction); or move the data to PostgreSQL or MySQL first; or rewrite the old values once. A rewrite changes the user's data: it is their decision, tried on a copy first. Never put it in a migration that runs by itself. Postgres/MySQL need nothing.
 
 ### 6.3 Other column formats
 
@@ -2026,19 +2064,19 @@ tx.schema().create("posts", |table| {
 | Column lists | variadic strings | arrays |
 | Enum | `Enum(name, vals...)` | `enumeration(name, [..])` |
 | Drop unique | `DropUnique("users_email_unique")` (index name only) | `drop_unique(["email"])` (columns or name) |
-| Foreign by uuid | `Foreign("col").References(..)` | `foreign_uuid("team_uuid").references("teams").column("uuid")` |
+| Foreign by uuid | `ForeignUUID("team_uuid").References("teams", "uuid")` | `foreign_uuid("team_uuid").references("teams").column("uuid")` |
 | Change type with cast | `.Using("birthday::date")` (string) | `.using(db::raw!("birthday::date"))` |
 | Raw default | `db.Raw("(current_date)")` | `db::raw!("current_date")` |
 | Generated column | `StoredAs("price * quantity")` (string) | `stored_as(col("price") * col("quantity"))` |
 | Online DDL lock | `.Lock(schema.LockNone)` | `.lock(Lock::None)` |
 | FK checks off | `schema.WithoutForeignKeyConstraints(ctx, fn)` | `db::default_connection()?.schema().without_foreign_key_constraints(async \|_\| ..)` |
-| Introspect | `schema.HasTable(ctx, t)`, `schema.HasColumn(ctx, t, c)` (`go:src/schema/schema.go` L90-101) | `tx.schema().has_table(t)`, `.has_column(t, c)` |
-| Inspect SQL | not found | `to_sql()` |
-| Vector extension | `schema.EnsureVectorExtension` | not found by this name |
+| Introspect | `schema.HasTable(ctx, t)`, `schema.HasColumn(ctx, t, c)` (`go:src/schema/schema.go` `HasTable`, `HasColumn`) | `tx.schema().has_table(t)`, `.has_column(t, c)` |
+| Inspect SQL | schema: not found (`ToSQL(ctx)` on queries) | `to_sql()` on both |
+| Vector extension | `schema.EnsureVectorExtension(ctx)` | `tx.schema().ensure_vector_extension()` |
 | `ID()` | `BigIncrements("id")` unsigned | `id()` big increments |
 | `ForeignID` | unsigned BigInteger | unsigned big integer |
 | `Morphs(name)` | `{name}_type` string + `{name}_id` + index | `morphs` |
-| Default time precision | connection precision (`go:src/db/schema_blueprint.go` L123-128) | connection precision |
+| Default time precision | connection precision (`go:src/db/schema_blueprint.go` `column`) | connection precision |
 
 Evidence: `go:docs/schema.md`, `rust:docs/schema.md`.
 
@@ -2064,10 +2102,12 @@ var All = []db.Migration{
 
 ```rust
 // database/migrations/2026_01_01_000000_create_posts_table.rs
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> { ... }
-// non-transactional: take &AnyConnection instead
-// bootstrap:
-.with_migrations(laravel::db::migrations!("database/migrations"))
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> { ... }
+// non-transactional: take &Connection instead
+// src/app.rs, at module level:
+laravel::db::migrations!(fn migrations = "database/migrations");
+// in configure():
+.with_migrations(migrations())
 .with_schema(laravel::db::schema!("database/schema"))
 // build.rs: println!("cargo::rerun-if-changed=database/migrations");
 ```
@@ -2076,12 +2116,12 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> { ... }
 |---|---|---|
 | Name source | `Name` field (convention: filename sans `.go`) | filename sans `.rs` |
 | Discovery | explicit slice | macro scans directory, **subdirectories not scanned** |
-| Non-transactional | `NoTransaction: true` | signature takes `&AnyConnection` |
+| Non-transactional | `NoTransaction: true` | signature takes `&Connection` |
 | Down / rollback | **none** (forward-only) | **none** (forward-only) |
-| Commands | `migrate`, `migrate:status`, `migrate:fresh [--seed] [--seeder=]`, `--database`, `--force` | same set |
+| Commands | `migrate`, `migrate:status`, `migrate:fresh [--seed] [--seeder=]`, `--database`, `--force`; `migrate` and `migrate:fresh` also take `--schema-path`, `--schema-only` | same set |
 | Production prompt | `--force` needed when `APP_ENV` is production or unset | same |
-| Concurrency lock | **yes**: PG advisory lock, MySQL named lock (needs >= 2 pool connections), SQLite write lock (`go:src/db/migrate.go` L78-81) | **no**: "does not acquire a distributed lock" (`rust:docs/migrations.md`) |
-| Schema dump | `schema:dump [--prune] [--path] [--without-migration-data] [--schema-path] [--schema-only]` | same flags |
+| Concurrency lock | **yes**: PG advisory lock, MySQL named lock (needs >= 2 pool connections), SQLite write lock (`go:src/db/migrate.go` `migrationsTable`) | **no**: "does not acquire a distributed lock" (`rust:docs/migrations.md`) |
+| Schema dump | `schema:dump [--prune] [--path] [--without-migration-data]` | same flags |
 | Dump filename | `database/schema/<connection>-schema.sql`, default connection = `default-schema.sql` | named after the connection, e.g. `postgres-schema.sql` |
 
 ### 8.2 The `migrations` table (identical)
@@ -2093,16 +2133,16 @@ migrations (id increments, migration varchar, batch integer)
 
 | | Go | Rust |
 |---|---|---|
-| Table name | const `migrationsTable = "migrations"` (`go:src/db/migrate.go` L71) | literal `migrations` (`rust:crate/laravel-rust-database-0.1.4/src/db/migrations.rs` L182-195) |
-| Create | `Increments("id")`, `String("migration")`, `Integer("batch")` (L218-230) | same columns (L182-195) |
-| Read | ran set by name | `SELECT migration, batch FROM migrations ORDER BY batch, migration` (L254) |
-| Insert | `{"migration": name, "batch": batch}` (L182) | `INSERT INTO migrations (migration, batch) VALUES ...` (L303) |
+| Table name | const `migrationsTable = "migrations"` (`go:src/db/migrate.go` `migrationsTable`) | literal `migrations` (`rust:crate/laravel-rust-database/src/db/migrations.rs` `create_table`) |
+| Create | `Increments("id")`, `String("migration")`, `Integer("batch")` | same columns |
+| Read | ran set by name | `SELECT migration, batch FROM migrations ORDER BY batch, migration` |
+| Insert | `{"migration": name, "batch": batch}` | `INSERT INTO migrations (migration, batch) VALUES ...` |
 | Order | pending by name | pending by name |
 | Batch | max + 1 | max + 1 |
 
 **History adoption:** Go -> Rust and Rust -> Go both work if every already-run migration exists in the new app under the **exact same name** (Rust filename stem == Go `Name`). A renamed migration re-runs and fails on `CREATE TABLE` of an existing table. Check `migrate:status` against the copied database before the first deploy.
 
-Same applies to a PHP Laravel migrations table: column set matches PHP's `migrations(id, migration, batch)`, so a PHP history is adoptable as long as names match. PHP framework tables are a different matter (5.3 below).
+Same applies to a PHP Laravel migrations table: column set matches PHP's `migrations(id, migration, batch)`, so a PHP history is adoptable as long as names match. PHP framework tables are a different matter (9.3 below).
 
 Schema dumps: a dump made by one framework is a plain SQL file plus `migrations` rows; to reuse it, rename the file to the other framework's convention (`default-schema.sql` <-> `<connection>-schema.sql`).
 
@@ -2114,31 +2154,37 @@ Schema dumps: a dump made by one framework is a plain SQL file plus `migrations`
 
 | Table set | Go migration helper | Rust macro |
 |---|---|---|
-| cache, cache_locks | `cache.CreateTables` (`go:src/cache/migration.go` L19) | `laravel::cache::tables!()` |
-| jobs, failed_jobs, job_batches, job_batch_jobs | `queue.CreateTables` (`go:src/queue/migration.go` L20) | `laravel::queue::tables!()` |
-| sessions | `session.CreateTable` (`go:src/session/migration.go` L19) | `laravel::session::table!()` |
-| features | `feature.CreateTable` (`go:src/feature/migration.go` L19) | `laravel::feature::table!()` |
-| workflow_runs, _steps, _waits, _resumes, _attributes | `workflow.CreateTables` (`go:src/workflow/migration.go` L14) | `laravel::workflow::tables!()` |
+| cache, cache_locks | `cache.CreateTables` (`go:src/cache/migration.go` `CreateTables`) | `laravel::cache::tables!()` |
+| jobs, failed_jobs, job_batches, job_batch_jobs | `queue.CreateTables` (`go:src/queue/migration.go` `CreateTables`) | `laravel::queue::tables!()` |
+| personal_access_tokens | `auth.CreateTokensTable` | `laravel::auth::tokens_table!()` |
+| sessions | `session.CreateTable` (`go:src/session/migration.go` `CreateTable`) | `laravel::session::table!()` |
+| features | `feature.CreateTable` (`go:src/feature/migration.go` `CreateTable`) | `laravel::feature::table!()` |
+| workflow_runs, _steps, _waits, _resumes, _attributes | `workflow.CreateTables` (`go:src/workflow/migration.go` `CreateTables`) | `laravel::workflow::tables!()` |
 
-Rust macros: `rust:crate/laravel-rust-database-macros-0.1.4/src/tables.rs`.
+Rust macros: `rust:crate/laravel-rust-database-macros/src/tables.rs`.
 
 ### 9.2 Per-table verdict (Go <-> Rust, same database)
 
 | Table | Columns (both) | Same DDL | Go -> Rust | Rust -> Go | Caveat |
 |---|---|---|---|---|---|
 | `migrations` | id, migration, batch | yes | yes | yes | names must match |
-| `cache` | key string PK, value mediumText, expiration **timestamp** idx | yes | table yes | table yes | value payload is framework-serialized; flush cache at cutover |
-| `cache_locks` | key PK, owner string, expiration timestamp idx | yes | yes | yes | let locks expire or clear |
-| `jobs` | id, queue idx, payload longText, attempts int default 0, reserved_at timestamp null, available_at timestamp, created_at timestamp | yes | table yes | table yes | **payload format is framework-specific**: drain the queue before cutover |
-| `failed_jobs` | id, job_id string(36) unique, connection, queue, payload longText, error longText, failed_at timestamp, idx(connection, queue, failed_at) | yes | rows readable | rows readable | retrying an old-framework payload fails; treat as archive |
+| `cache` | key string PK, value mediumText, expiration **timestamp** idx | yes | table yes | table yes | JSON values are read by both, but the password reset, rate limiter and some other framework entries are not. Give the target its own `CACHE_PREFIX`, see D |
+| `cache_locks` | key PK, owner string, expiration timestamp idx | yes | yes | yes | let locks expire |
+| `jobs` | id, queue, payload longText, attempts int default 0, reserved_at timestamp null, available_at timestamp, created_at timestamp, idx(queue, id) | yes | table yes | table yes | drain the queue before cutover; what can cross is in D, 10.2 |
+| `failed_jobs` | id, job_id string(36) unique, connection, queue, payload longText, error longText, failed_at timestamp, idx(connection, queue, failed_at) | yes | rows readable | rows readable | `queue:failed` lists them; a retry works only for jobs with a shared name |
 | `job_batches` | id string(36) PK, name null, total_jobs, pending_jobs, failed_jobs, options longText, created_at, cancelled_at null, finished_at null | yes | yes | yes | finish batches before cutover |
 | `job_batch_jobs` | batch_id(36), job_id(36), status(16), PK(batch_id, job_id) | yes | yes | yes | same |
-| `sessions` | id string PK, user_id bigint null idx, ip_address string(45) null, user_agent text null, payload longText, last_activity **timestamp** idx | yes | table yes | table yes | payload and cookie encryption formats belong to section B; plan on logging everyone out |
-| `features` | id, name, scope, value text, timestamps, unique(name, scope) | yes | yes | yes | `value` JSON encoding should match (bool/string); spot-check |
+| `sessions` | id string PK, user_id bigint null idx, ip_address string(45) null, user_agent text null, payload longText, last_activity **timestamp** idx | yes | table yes | table yes | the payload differs, so everyone logs in again |
+| `features` | id, name, scope, value text, timestamps, unique(name, scope) | yes | yes | yes | same JSON values, run; a Go model needs `FeatureScope()` for Rust's `User\|1` scopes (D) |
+| `personal_access_tokens` | id, user_id idx FK, name, token, scopes text, last_used_at null, expires_at null idx, created_at | `token` is `char(64)` in Go, `varchar(64)` in Rust | yes | yes | same prefix and digest, run |
 | `workflow_*` | identical | yes | yes | yes | in-flight runs reference handler names; drain first |
-| password resets | **no table on either side**: tokens live in the cache under key `password_reset:web:<user id>` (`go:src/auth/passwords.go` L208, `rust:crate/laravel-rust-0.1.4/src/auth/passwords.rs` L290-291) | n/a | **no** | **no** | cache entry shape differs: Go `{"signature", "created"(int64)}` (L25-28), Rust `{"hash", "created"(ms u128)}` (L94-99); outstanding reset links die at cutover |
+| password resets | **no table on either side**: tokens live in the cache under key `password_reset:web:<user id>` (`go:src/auth/passwords.go` `resetKey`, `rust:crate/laravel-rust/src/auth/passwords.rs` `key`) | n/a | **no** | **no** | cache entry shape differs: Go `{"signature", "created"(int64)}` (`LIFETIME`), Rust `{"hash", "created"(ms u128)}` (`Entry`); outstanding reset links die at cutover, and in Rust a Go entry answers 500 (D) |
 
-**Configured table names.** Go helpers read the configured names (`cfg.Cache.Table`, `LockTable`, `Queue.Connections["database"].Table`, `Failed.Table`, `Batches.Table`, `Batches.JobsTable`, `Session.Table`, `Features.Table`). Rust's table macros hard-code the default names, while Rust runtime config still lets you point at other names (`SESSION_TABLE`, `DB_FEATURE_TABLE`, cache `lock_table` default `cache_locks`). If a Go app renamed any framework table, the Rust app must either use the same runtime config **and** write its own migration (not the macro), or keep the defaults.
+| `agent_conversations`, `agent_conversation_messages` | Go: `user_id`, `agent`, `pending_state`, `parts`, UUID message ids. Rust: `participant_type`, `participant_id`, `meta`, `payload`, integer message ids | **no** | **no** | **no** | same names, other columns (run on SQLite and PostgreSQL): D, section 17 |
+
+Tested on SQLite, PostgreSQL and MySQL: except for the AI tables, the two frameworks' migrations build the same tables, and after the switch `migrate` has nothing to run.
+
+**Configured table names.** Go helpers read the configured names (`cfg.Cache.Table`, `LockTable`, `Queue.Connections["database"].Table`, `Failed.Table`, `Batches.Table`, `Batches.JobsTable`, `Session.Table`, `Features.Table`). Rust's table macros hard-code the default names, while Rust runtime config still lets you point at other names (`SESSION_TABLE`, `DB_FEATURE_TABLE`, cache `lock_table` default `cache_locks`). If a Go app renamed a framework table, give Rust the same name in its config **and** write out the macro's migration with that name, under the source's migration name, so it is recorded as run and a fresh database still gets the right table. Never rename or recreate the live table.
 
 ### 9.3 Not compatible with PHP Laravel
 
@@ -2152,8 +2198,8 @@ Rust macros: `rust:crate/laravel-rust-database-macros-0.1.4/src/tables.rs`.
 var User = factory.New(func(fake *factory.Faker) models.User {
     return models.User{Name: fake.Name(), Email: fake.Email(), Password: fake.Password()}
 })
-var Post = factory.New(func(fake *factory.Faker) models.Post { ... }).For("user", User)
-users, err := User.Has("posts", 3, Post).CreateMany(ctx, 10)
+var Post = factory.New(func(fake *factory.Faker) models.Post { ... }).For(User)
+users, err := User.Has(3, Post).CreateMany(ctx, 10)
 ```
 
 ```rust
@@ -2168,14 +2214,14 @@ let post = Post::factory().for_(Post::user, &user).create().await?;
 
 | Behaviour | Go | Rust |
 |---|---|---|
-| Parent from factory | `For("user", User)` creates **one parent per model** | `for_(Post::user, User::factory())` creates **one shared parent** |
+| Parent from factory | `For(User)` creates **one parent per model** | `for_(Post::user, User::factory())` creates **one shared parent** |
 | Reuse existing | `Recycle` | `.recycle(&users)` |
-| Children | `Has("posts", 3, Post)`, `HasOne`, `HasWith`, `Attach` | `.has(User::posts, Post::factory().count(3))` |
+| Children | `Has(3, Post)`, `HasOne(Profile)`, `HasWith`; pass the relation name last when several fit | `.has(User::posts, Post::factory().count(3))` |
 | Bulk insert | `InsertMany` | `.insert()` |
 | No events | via `event.Muted(ctx)` | `.quietly()` |
-| Sequence | `Sequence` | state closures |
-| Callbacks | `AfterCreating` | not verified |
-| Password | `fake.Password()` = bcrypt of "password" | not verified |
+| Sequence | `Sequence` | `.sequence(\|user, fake, index\| ..)` |
+| Callbacks | `AfterCreating` | `.after_creating(\|user\| async move { .. })` |
+| Password | `fake.Password()` = a hash of "password" | `password: "password"`, hashed by `PasswordHash` |
 | In tests | `client.Create` / `CreateMany` / `Make` | `User::factory()..create()` |
 | Override | struct literal in state | `create!(User::factory() { name: "Taylor" })` |
 
@@ -2191,8 +2237,8 @@ Evidence: `go:docs/factories.md`, `rust:docs/factories.md`.
 | `db:seed` with no args | runs **all** seeders in slice order | runs **only the default** seeder |
 | Call another | `laravel.CallSeeder(ctx, "posts")` | call the function: `roles().await?` |
 | Mute events | `WithoutEvents: true`, `event.Muted(ctx)` | `without_events` attr |
-| Run-once per invocation | yes | yes (`rust:crate/laravel-rust-database-0.1.4/src/db/seeders.rs` L4) |
-| Transaction | one transaction | one transaction (`seeders.rs` L176) |
+| Run-once per invocation | yes | yes (`rust:crate/laravel-rust-database/src/db/seeders.rs` `run`) |
+| Transaction | one transaction | one transaction (`seeders.rs` `__seed`) |
 | Production | `--force` | `--force` |
 
 Trap: porting a Go seeder slice to Rust without a `default` seeder that calls the others means `db:seed` silently runs only one.
@@ -2211,7 +2257,7 @@ Trap: porting a Go seeder slice to Rust without a `default` seeder that calls th
 
 `from`/`to` are `null` on an empty page on both (Go `rangeOf`, Rust `range`). Gap (`...`) link entries have no `page` key on both.
 
-Evidence: Go `go:src/pagination/pagination.go` L494-506 (length-aware), L649-658 (simple), `go:src/pagination/cursor.go` L269-275; Rust `rust:crate/laravel-rust-database-0.1.4/src/pagination/mod.rs` L555-610, `.../pagination/cursor.rs`. Note: the `"to": 30` in a Rust doc example is a doc slip, source computes the same as Go.
+Evidence: Go `go:src/pagination/pagination.go` `MarshalJSON` (length-aware), `MarshalJSON` (simple), `go:src/pagination/cursor.go` `MarshalJSON`; Rust `rust:crate/laravel-rust-database/src/pagination/mod.rs` `Page`, `serialize`, `.../pagination/cursor.rs`. Note: the `"to": 30` in a Rust doc example is a doc slip, source computes the same as Go.
 
 ### 12.2 API
 
@@ -2232,11 +2278,11 @@ Both: URL-safe base64, no padding, of a JSON object with column values plus `_po
 |---|---|---|
 | integer / string | plain JSON | plain JSON |
 | timestamp | `{"time": "<RFC3339Nano>"}` | `{"timestamp": ..}` |
-| bytes | `{"bytes": "<b64>"}` | not found |
+| bytes | `{"bytes": "<b64>"}` | `{"binary": ..}` |
 | date / civil time / civil datetime | n/a | `{"date"}`, `{"time"}` (time of day), `{"datetime"}` |
 | decimal / uuid / ulid | plain | `{"decimal"}`, `{"uuid"}`, `{"ulid"}` |
 
-Trap: Go's `{"time": ..}` means an instant; Rust's `{"time": ..}` means a civil time of day. In-flight cursors over timestamp columns fail (or mis-decode) after cutover. Integer- and string-keyed cursors survive.
+Trap: Go's `{"time": ..}` means an instant; Rust's `{"time": ..}` means a civil time of day. Only cursors over integer and plain text columns cross. The others fail or mis-decode: Go refuses every tagged value from Rust.
 
 ---
 
@@ -2248,12 +2294,12 @@ Trap: Go's `{"time": ..}` means an instant; Rust's `{"time": ..}` means a civil 
 | Field config | `search:"text,weight=3"`, `filterable`, `sortable`, `prefix`, `fulltext` | `#[search]`, `#[search(full_text \| prefix \| filterable \| sortable \| weight = 3)]` |
 | Query | `search.Query[models.Post](terms).WhereEq(..).Get(r)`; `First` -> 404 | `Post::search(terms).filter(..)` |
 | Index name | table name + prefix; override `SearchIndex()` | table name + prefix; `searchable(index = "..")` |
-| Row filter | `SearchIndexed` | not verified |
+| Row filter | `SearchIndexed` | `fn indexed(query)` in `Searchable` |
 | Builder | n/a | `db::search`, `similar_to` on query builder |
 
 Shared env: `SEARCH_ENGINE` (`database`, `meilisearch`, `typesense`, `turbopuffer`, `discard`), `SEARCH_QUEUE`, `SEARCH_PREFIX`. Shared commands: `search:index`, `search:import`, `search:delete-index`.
 
-Byte compatibility of documents in an external engine (field names, weight encoding) is not verified; run `search:delete-index` + `search:index` + `search:import` after cutover. The `database` engine uses the app tables directly.
+Byte compatibility of documents in an external engine (field names, weight encoding) is not verified, so keep the old index. Once the source's requests and workers have stopped, give the target a new `SEARCH_PREFIX`, run its `search:index` and `search:import` with `SEARCH_QUEUE=false`, and check the results before you start it. Both name the sync job `laravel.search.sync` with different contents. To go back, rebuild the old index from the current data. Removing an index is the user's call. The `database` engine uses the app tables directly.
 
 Evidence: `go:docs/search.md`, `rust:docs/search.md`.
 
@@ -2276,7 +2322,7 @@ Evidence: `go:docs/search.md`, `rust:docs/search.md`.
 | Connect timeout | 5 s | 1 s |
 | Cluster | `Cluster: []string{..}` | `ConnectionConfig::cluster([..])` (no pub/sub or blocking commands) |
 
-Raw keys/values the app writes itself are compatible (same DBs, no prefix). Values written by framework stores (cache entries, queue payloads, session blobs on redis drivers) belong to sections A/B; flush at cutover. `REDIS_URL` with `unix://` must be rewritten to `redis+unix://` for Rust.
+Raw keys/values the app writes itself are compatible (same DBs, no prefix). Values written by framework stores (cache entries, queue payloads, session blobs on redis drivers) have the limits listed in section D, 0. Don't flush at the switch (D, 0). `REDIS_URL` with `unix://` must be rewritten to `redis+unix://` for Rust.
 
 Evidence: `go:docs/redis.md`, `rust:docs/redis.md`.
 
@@ -2292,48 +2338,48 @@ Evidence: `go:docs/redis.md`, `rust:docs/redis.md`.
 | `db.Transaction(ctx, fn)` | `db::transaction(async \|tx\| ..)` |
 | `model.Query[T]()` | `T::query()` |
 | `model.Find[T](ctx, id)` | `T::find_or_fail(id)` |
-| `model.Create(ctx, T{..})` | `create!(T { .. })` |
+| `model.Create(ctx, &t)` | `create!(T { .. })` |
 | `model.Update(ctx, &m, db.Values{..})` | `update!(m { .. })` |
 | `model:"belongs_to"` `*User` | `#[belongs_to] BelongsTo<Option<User>>` |
 | `model:"has_many"` `[]T` | `#[has_many] HasMany<T>` |
 | `With("user", "comments.user")` | `.with((Post::user, Post::comments.with(Comment::user)))` |
 | `schema.Create(ctx, "t", fn)` | `tx.schema().create("t", \|table\| ..)` |
-| `db.Migration{Name, Run, NoTransaction}` | file `NAME.rs` with `migrate(tx)` / `migrate(&AnyConnection)` |
+| `db.Migration{Name, Run, NoTransaction}` | file `NAME.rs` with `migrate(tx)` / `migrate(&Connection)` |
 | `factory.New(fn)` | `#[factory(T)] struct TFactory` |
-| `.For("user", User)` | `.for_(Post::user, ..)` |
+| `.For(User)` | `.for_(Post::user, ..)` |
 | `[]laravel.Seeder{..}` | `#[seeder(default)] async fn` |
 | `query.Paginate(r, r.Page(15))` | `.paginate(15)` |
-| `redis.Default(r).Incr(r, k)` | `redis::incr(k, 1)` |
+| `redis.From(r).Incr(r, k)` | `redis::incr(k, 1)` |
 
 ## Compatibility rows
 
 | Item | Go->Rust | Rust->Go | Evidence |
 |---|---|---|---|
-| `migrations` table | yes if names identical | yes if names identical | `go:src/db/migrate.go` L71, L182, L218-230; `rust:crate/laravel-rust-database-0.1.4/src/db/migrations.rs` L182-195, L254, L303 |
-| Concurrent `migrate` on deploy | lost: Rust takes no lock | gains Go's lock | `go:src/db/migrate.go` L78-81; `rust:docs/migrations.md` |
+| `migrations` table | yes if names identical | yes if names identical | `go:src/db/migrate.go` `migrationsTable`, `run`, `createTable`; `rust:crate/laravel-rust-database/src/db/migrations.rs` `create_table`, `ran`, `record` |
+| Concurrent `migrate` on deploy | lost: Rust takes no lock | gains Go's lock | `go:src/db/migrate.go` `migrationsTable`; `rust:docs/migrations.md` |
 | Schema dump file | rename `default-schema.sql` -> `<conn>-schema.sql` | reverse | `go:docs/migrations.md`; `rust:docs/migrations.md` |
-| cache / cache_locks tables | yes (flush entries) | yes (flush entries) | `go:src/cache/migration.go` L19; `rust:crate/laravel-rust-database-macros-0.1.4/src/tables.rs` |
-| jobs / failed_jobs / batches | tables yes; drain queue first | same | `go:src/queue/migration.go` L20; `tables.rs` |
-| sessions table | table yes; sessions invalidated | same | `go:src/session/migration.go` L19; `tables.rs` |
-| features table | yes | yes | `go:src/feature/migration.go` L19; `tables.rs` |
-| workflow tables | yes; drain runs | yes; drain runs | `go:src/workflow/migration.go` L14; `tables.rs` |
+| cache / cache_locks tables | yes, with a `CACHE_PREFIX` of its own | same | `go:src/cache/migration.go` `CreateTables`; `rust:crate/laravel-rust-database-macros/src/tables.rs` |
+| jobs / failed_jobs / batches | tables yes; drain queue first | same | `go:src/queue/migration.go` `CreateTables`; `tables.rs` |
+| sessions table | table yes; sessions invalidated | same | `go:src/session/migration.go` `CreateTable`; `tables.rs` |
+| personal_access_tokens table | yes | yes | `go:src/auth/tokens.go` `CreateTokensTable`; `tables.rs` `tokens` |
+| features table | yes | yes | `go:src/feature/migration.go` `CreateTable`; `tables.rs` |
+| workflow tables | yes; drain runs | yes; drain runs | `go:src/workflow/migration.go` `CreateTables`; `tables.rs` |
 | Custom framework table names | Rust macros hard-code defaults; hand-write migration | Go reads config | Go helpers' cfg reads; `tables.rs` |
-| Password reset links | broken (cache entry `signature` vs `hash`) | broken | `go:src/auth/passwords.go` L25-28, L208; `rust:crate/laravel-rust-0.1.4/src/auth/passwords.rs` L94-99, L290-291 |
-| Timestamps Postgres/MySQL | yes | yes | `go:src/db/values.go` L97-107; `temporal.rs` |
-| Timestamps SQLite | readable; ordering/compare break on mixed rows | same | `go:src/db/values.go` L97-107, L262-280; `temporal.rs` L182-197, L248-330 |
-| Time precision | same default (6) | same | `go:src/config/database.go` L87; `rust:docs/database.md` |
+| Password reset links | broken (cache entry `signature` vs `hash`) | broken | `go:src/auth/passwords.go` `resetEntry`, `resetKey`; `rust:crate/laravel-rust/src/auth/passwords.rs` `Entry`, `key` |
+| Timestamps Postgres/MySQL | yes | yes | `go:src/db/values.go` `bindTime`; `temporal.rs` |
+| Timestamps SQLite | readable; ordering/compare break on mixed rows | same | `go:src/db/values.go` `bindTime`, `sqliteTimeLayouts`, `parseSQLiteTime`; `temporal.rs` |
+| Time precision | same default (6) | same | `go:src/config/database.go` `databaseFromEnv`; `rust:docs/database.md` |
 | Booleans | yes | yes | `schema_grammar.go`; `compile.rs` |
 | JSON columns | yes | yes | `go:docs/database.md`; `rust:docs/database.md` |
 | UUID columns | yes (text vs native bind, same value) | yes | `go:docs/database.md`; `rust:docs/database.md` |
-| New Postgres `ipAddress`/`macAddress`/`tinyText` columns | DDL differs (`varchar` vs `inet`/`macaddr`) | reverse | `schema_grammar.go` L555-760; `compile.rs` L766-910 |
+| New Postgres `macAddress`/`tinyText`/`ulid` columns | DDL differs (section 6.1) | reverse | `schema_grammar.go` `columnType`; `compile.rs` |
 | New MariaDB uuid column | Rust creates native `uuid` | Go creates `char(36)` | same |
 | Morph `*_type` values | yes (snake-case default) | yes | `go:docs/model-relationships.md`; `rust:docs/model-relationships.md` |
-| Pagination JSON | identical key sets | identical | `pagination.go` L494-506, L649-658, `cursor.go` L269-275; `rust: pagination/mod.rs` L555-610 |
-| Cursor tokens (int/string keys) | yes | yes | `cursor.go`; `cursor.rs` |
-| Cursor tokens (timestamp keys) | no (`time` vs `timestamp` tag) | no | `cursor.go`; `cursor.rs` |
+| Pagination JSON | identical key sets | identical | `pagination.go` `MarshalJSON`, `cursor.go` `MarshalJSON`; `rust: pagination/mod.rs` |
+| Cursor tokens | only over integer and plain text columns (12.3) | same | `cursor.go`; `cursor.rs` |
 | API JSON key case | Go untagged fields are PascalCase; Rust snake_case | add tags/renames | `go:docs/models.md`; `rust:docs/models.md` |
 | Timestamps in API JSON | same RFC 3339 `Z` minimal fraction | same | `RFC3339Nano`; jiff Display |
-| Decimals in API JSON | string both | string both | `go:src/numeric/numeric.go` L326 |
+| Decimals in API JSON | string both | string both | `go:src/numeric/numeric.go` `MarshalJSON` |
 | External search index | re-index | re-index | not verified |
 | Redis keys (app-owned) | yes | yes | `go:docs/redis.md`; `rust:docs/redis.md` |
 | Redis unix URL | `unix://` -> `redis+unix://` | reverse | same |
@@ -2343,25 +2389,19 @@ Evidence: `go:docs/redis.md`, `rust:docs/redis.md`.
 NOT FOUND in Rust (present in Go):
 - Migration lock (advisory / named / write lock) during `migrate`.
 - Configurable framework table names in the table macros (Go helpers honor `cfg.*.Table`).
-- `db.SelectSets` (multiple result sets).
 - `db.Concurrent` inside a transaction (Rust: spawned queries fail).
-- `model.Save` (write all columns), `FirstOrCreate`, `UpdateOrCreate`, `Replicate`, `Refresh`/`Fresh`, `Increment`/`Decrement` on models, `model.Is`.
-- Model lifecycle hook methods (`Creating`, `Updating`, `Deleting`).
-- `Sole` with `MultipleRowsError`.
-- Cursor value tag `{"bytes": ..}`.
-- `schema.EnsureVectorExtension`; Postgres `inet`/`macaddr` column types.
+- `model.Save` (write all columns).
+- Cursor value tag `{"bytes": ..}` (Rust writes `{"binary": ..}`).
+- A Postgres `macaddr` column type.
 - Subdirectory scanning of `database/migrations/`.
 
 NOT FOUND in Go (present in Rust):
-- `db::using_connection` (scoped default connection) and `DatabaseManager::add_connection/remove_connection/connect` at runtime.
-- `.unprepared()` aside, `scalar::<T>()` shortcut; `insert_returning_id`, `*_returning_as`.
-- `db::union`, `insert_using`, `for_page`, `alias`, `db::any`/`db::all`, `is_today`, `similar_to`.
-- Update/delete with `order_by`/`limit` on model queries (Go errors).
-- `to_sql()` schema inspection; `foreign_uuid(..).references(..).column(..)`.
+- Named connections added or removed at runtime (Go has `db.Open` for an unnamed one).
+- Delete with `order_by`/`limit` on model queries (Go errors).
+- `to_sql()` schema inspection.
 - Compile-time checks: missing required column in `create!`, unknown relation, secrets not `#[serde(skip)]`.
-- Factory `.quietly()`; seeder `default` selection (Go runs all).
+- Seeder `default` selection (Go runs all).
 - Cursor value tags for `date`, civil `time`, `datetime`, `decimal`, `uuid`, `ulid`.
-- `db::is_check_violation`, `db::is_lost_connection` as named helpers.
 
 NOT FOUND on either side:
 - Model-level soft deletes (`withTrashed`, `restore`, `forceDelete`, global scope); only the `deleted_at` schema column.
@@ -2380,25 +2420,143 @@ Both doc trees have the same file per topic (`authentication.md` ... `feature-fl
 
 ## 0. Cutover verdict (same APP_KEY, same database)
 
-| Item | Survives Go->Rust? | Survives Rust->Go? | Why (short) |
-|---|---|---|---|
-| Logged-in sessions (cookie or database driver) | NO | NO | Session payload shape differs; auth key/ID type differ (section 1.3) |
-| Remember-me cookie `remember_web` | NO (for integer IDs) | NO | Same cookie crypto, same JSON keys, but Go writes `"id":"42"` (string), Rust writes `"id":42` (typed `U::Id`) |
-| API tokens you store yourself (e.g. SHA-256 in `users.api_token`) | YES | YES | Neither framework owns a token format; both docs use hex SHA-256 of the bearer token |
-| Password hashes (`users.password`) | YES | YES | Both bcrypt, both write `$2y$`, both accept `$2y$/$2b$/$2a$`, same 72-byte limit, `BCRYPT_ROUNDS` default 12 |
-| Encrypted columns / `crypt` payloads | YES (strings) / YES if JSON shape matches (structs) | same | Byte-identical payload format (base64 JSON `{iv,value,mac,tag}`, HMAC-SHA256 hex MAC, same ciphers, same `APP_PREVIOUS_KEYS`) |
-| Cached values (`cache` table / Redis) | YES if prefix + JSON shape match | same | Same tables/columns, same `<slug>_cache_` prefix rule, JSON values on both; struct field names and time formats must match |
-| Password-reset links already emailed | NO | NO | Same cache key `password_reset:web:<id>`, different JSON field (`signature` vs `hash`) |
-| Email-verification links already emailed | likely YES | likely YES | Same `{id}/{hash}` (sha1 hex of email) + signed URL HMAC-SHA256 over raw APP_KEY string; route path must be kept |
-| In-flight user jobs (`jobs` table / Redis / SQS) | ONLY with explicit, matching job names and field names | same | Envelope is the same (version 1, same keys, same tables, same Redis keys). Default job names and default field names differ |
-| In-flight framework jobs (queued mail, SMS, Slack, broadcast, notification, workflow advance) | NO | NO | Go names `laravel.mail.deliver`; Rust names `laravel.mail.deliver.v1` etc.; data shapes differ |
-| In-flight queued listeners | NO (by default) | NO | Go queues a separate job type; Rust queues the event itself under the listener's path |
-| Workflow runs in progress | tables YES; resuming NOT verified | same | Identical 5 tables and step kinds; workflow names default differently; advance job name differs |
-| Feature flag values (`features` table) | YES with the same flag names | YES | Same table, same scope keys `User|42`, `__laravel_global`, `__laravel_null` |
-| Schedule overlap locks | NO (brief overlap risk) | NO | Same `framework/schedule-<sha256>` prefix, different hash inputs |
-| Stored files (local / s3 disks) | YES | YES | Same disk roots `storage/app/private`, `storage/app/public` |
+"Run" means: written by one 0.7.0 app, used by the other, in both directions, on SQLite, PostgreSQL 18 and MySQL 8.4, with the database cache, queue and session drivers. "Read" means read in both sources, not run. Two rows need a change to your database, and both are the user's decision: two-factor (section 0.1) and the AI tables (section 17).
 
-Plan: expect every user to be logged out once (sessions + remember cookies), drain queues before switching (or name every job/listener explicitly on both sides), and set `CACHE_PREFIX` explicitly.
+| Item | Survives the move, either way? | What to do | Proof |
+|---|---|---|---|
+| Password hashes (`users.password`) | YES | nothing: both write bcrypt `$2y$`, `BCRYPT_ROUNDS` default 12 | run |
+| Encrypted columns, `crypt` payloads | YES | same JSON field names for structs; keep `APP_PREVIOUS_KEYS` | run |
+| Built-in API tokens (`personal_access_tokens`) | YES, with scopes and expiry | same user table; the prefix only matters for new tokens | run |
+| API tokens you store yourself (SHA-256 hex) | YES | hash the same bytes | read |
+| Signed and temporary URLs, email verification links | YES | keep the route path | run |
+| Feature flag values (`features` table) | YES | same flag names; in Go give the model `FeatureScope()` returning `feature.KeyOf("User", u.ID)` | run |
+| `migrations` rows | YES | same migration names; `migrate` then has nothing to run | run |
+| Cached values you wrote | The JSON is compatible, but with the target's own prefix every value is a miss | the target fills its own cache | run |
+| Logged-in sessions | NO: everyone logs in again | tell the users | run |
+| Remember-me cookie `remember_web` | NO with integer ids: Go writes `"id":"42"`, Rust `"id":42` | same login | run; string and UUID ids only read |
+| A form that was open during the switch | NO: 403 with `X-CSRF-Error: token-mismatch`, the input is lost | switch at a quiet moment | run |
+| Two-factor (`users.two_factor`) | NO: **500 at login** for every user who has it on, until the column is converted | section 0.1 | run |
+| Password reset links already sent | NO. Go->Rust with a shared cache: 500, also when the user asks for a new link, until the entry expires after an hour | own `CACHE_PREFIX`: the old link gives a normal 422, a new one works | run; own prefix on one database per direction |
+| Rate limiter counters | NO: with a shared cache, **500 on every throttled route** whose key is still there | own `CACHE_PREFIX`; counters start at zero | run; own prefix on one database per direction |
+| Your queued jobs, delayed jobs, batches | Only a single job, delayed or in a batch without callbacks, with the same explicit name on both sides (Go `JobName()`, Rust `#[job(name = "..")]`) and the same field names. Chains, callbacks and unique jobs: NO (section 10.2). Default names end in `failed_jobs` | drain the queues | run; the NO from the source |
+| `failed_jobs` rows | both list them in `queue:failed`; a retry needs the shared name | retry before the switch | list run, retry read |
+| Queued mail, notifications, SMS, Slack, broadcasts, workflow steps | NO: other job names | drain the queues | read |
+| Queued listeners | NO by default | drain the queues | read |
+| Unique job locks | NO: same key, but the payload's `ttl` is written differently | drain the queues | read |
+| Workflow runs in progress | same tables; resuming not tried | finish or cancel the runs | read |
+| Schedule overlap locks | NO: different hash | stop the old scheduler before you start the new one | read |
+| AI conversations (`agent_conversations`, `agent_conversation_messages`) | NO: same table names, other columns | section 17, before the switch | schema run on SQLite and PostgreSQL, rest read |
+| Stored files (local, s3) | YES, except a Rust S3 disk with `AWS_PREFIX`: Go has no such setting | same roots `storage/app/private`, `storage/app/public`; with a prefix, put it in front of every path in Go | read |
+
+**On SQLite** the two write timestamps in different text formats (C, section 6.2). Drain the queues, delayed jobs included. Rust can delete live rows that Go wrote: read 6.2 before you run a prune command, and expect a switch back to find Go's cache entries gone.
+
+Plan for the switch:
+1. Stop the scheduler and new requests, and let the running requests end.
+2. Let the source's workers empty every queue, delayed and follow-up jobs too. A job that is delayed past the switch never drains, and nobody deletes it: wait for it, move the switch, or let it cross if it's the single named job of 10.2 and the database isn't SQLite. Check that the queues are empty, apart from such a job, then stop the workers.
+3. Convert two-factor if the user chose that. With stored AI conversations, rename the old tables and, on SQLite and PostgreSQL, one index (section 17).
+4. Run the target's `migrate:status` and expect nothing pending, except a new AI migration. Run that one with `migrate`, then convert the history if the user wants that.
+5. With an external search engine, build the target's own index (section 13 in C).
+6. Start the target with its own `CACHE_PREFIX`.
+
+Never run `cache:clear` while the other app's data matters. It ignores the prefix and empties the whole `cache` table or Redis database, with the queues and your own keys that are in the same one. The user needs the old data to go back. Going back has the same limits in the other direction, so tell the user before the switch.
+
+### 0.1 Two-factor
+
+The encrypted JSON is `{secret, last_step, recovery_codes, enabled_at}` on both, but Go writes `secret` as base64 text and Rust as an array of 20 numbers. Each fails to decode the other's. Ask the user: convert the column at the switch, or switch off two-factor for those accounts and have them set it up again. Never set the column to `null` without asking, since that quietly removes the second factor.
+
+A conversion is one pass over `users` with the source stopped. After it the source can't read the column, so keep the old values, once, before the first run:
+```sql
+create table two_factor_before_port (id bigint primary key, two_factor text);
+insert into two_factor_before_port select id, two_factor from users where two_factor is not null;
+```
+That table holds second factors: the user removes it when they no longer need it. Don't restore it after people have signed in on the target, because used recovery codes would work again and new enrolments would be lost. Convert back with the other direction's code instead.
+
+Try it on a copy of the database first. The examples take an integer `id`. They run in one transaction, which also reads from the writer: one bad row stops them, names the user's id and changes nothing (run on SQLite). A second run changes nothing. Conversion, second run and login were run on all three databases.
+
+Go -> Rust, a command in the Rust app (crate `base64`; `laravel::prelude::*` has `with_context`):
+```rust
+db::transaction(async |_| {
+    let rows: Vec<(i64, String)> = db::table("users")
+        .select(["id", "two_factor"])
+        .filter(!col("two_factor").is_null())
+        .get()
+        .await?;
+    for (id, old) in rows {
+        let user = || format!("user {id}");
+        let mut stored: serde_json::Value = crypt::decrypt(&old).with_context(user)?;
+        if serde_json::from_value::<[u8; 20]>(stored["secret"].clone()).is_ok() {
+            continue; // already converted
+        }
+        let secret: Option<[u8; 20]> = stored["secret"]
+            .as_str()
+            .and_then(|text| STANDARD.decode(text).ok()?.try_into().ok());
+        let Some(secret) = secret else {
+            return Err(std::io::Error::other("unexpected secret")).with_context(user);
+        };
+        stored["secret"] = serde_json::json!(secret);
+        let changed = db::table("users")
+            .filter(col("id").eq(id) & col("two_factor").eq(&old))
+            .update(values! { two_factor: crypt::encrypt(&stored)? })
+            .await?;
+        if changed != 1 {
+            return Err(std::io::Error::other("changed by someone else")).with_context(user);
+        }
+    }
+    Ok(())
+})
+.await?;
+```
+Rust -> Go, a command in the Go app:
+```go
+type row struct {
+	ID        int64
+	TwoFactor string
+}
+return db.Transaction(ctx, func(ctx context.Context) error {
+	rows, err := db.Table("users").Select("id", "two_factor").WhereNotNull("two_factor").Get[row](ctx)
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		stored, err := crypt.Decrypt[map[string]any](ctx, r.TwoFactor)
+		if err != nil {
+			return fmt.Errorf("user %d: %w", r.ID, err)
+		}
+		var secret []byte
+		switch value := stored["secret"].(type) {
+		case string:
+			if text, err := base64.StdEncoding.DecodeString(value); err == nil && len(text) == 20 {
+				continue // already converted
+			}
+		case []any:
+			for _, n := range value {
+				number, ok := n.(float64)
+				if !ok || number != float64(byte(number)) {
+					return fmt.Errorf("user %d: unexpected secret", r.ID)
+				}
+				secret = append(secret, byte(number))
+			}
+		}
+		if len(secret) != 20 {
+			return fmt.Errorf("user %d: unexpected secret", r.ID)
+		}
+		stored["secret"] = secret // []byte encodes as base64 text
+		payload, err := crypt.Encrypt(ctx, stored)
+		if err != nil {
+			return err
+		}
+		changed, err := db.Table("users").WhereEq("id", r.ID).WhereEq("two_factor", r.TwoFactor).
+			Update(ctx, db.Values{"two_factor": payload})
+		if err != nil {
+			return err
+		}
+		if changed != 1 {
+			return fmt.Errorf("user %d: changed by someone else", r.ID)
+		}
+	}
+	return nil
+})
+```
 
 ---
 
@@ -2415,7 +2573,10 @@ type User struct {
 	Password        string     `json:"-"`
 	RememberToken   *string    `json:"-"`
 }
-// fields read BY NAME: ID, Password, RememberToken
+// auth.Authenticatable, value receivers:
+func (u User) AuthIdentifier() string { return strconv.FormatInt(u.ID, 10) }
+func (u User) AuthPassword() string   { return u.Password }
+func (u User) AuthRememberToken() string { /* "" when nil */ }
 Middleware: func(m *laravel.Middleware, cfg *config.Config) {
 	m.Web.Append(auth.Session[models.User]{})            // after StartSession
 	// m.Web.Append(auth.Session[models.User]{Username: "username"})
@@ -2424,9 +2585,9 @@ Middleware: func(m *laravel.Middleware, cfg *config.Config) {
 Rust (`src/models/user.rs`, `src/app.rs`):
 ```rust
 #[model]
-#[derive(Authenticatable)]          // reads id, password, remember_token
+#[derive(Authenticatable)]          // reads id, password, remember_token, two_factor
 pub struct User {
-    pub id: i64,
+    pub id: u64,
     pub email: String,
     pub email_verified_at: Option<Timestamp>,
     #[serde(skip)] pub password: PasswordHash,                 // not Serialize: must skip
@@ -2435,22 +2596,25 @@ pub struct User {
 Application::configure().with_auth(|auth, _| { auth.session::<model::Users<User>>(); })
 // username column: #[auth(username)] on the field
 ```
-Evidence: `go:docs/authentication.md` L39-109, `rust:docs/authentication.md` L39-99.
+Evidence: `go:docs/authentication.md` #your-user-type, #the-session-middleware, `rust:docs/authentication.md` #your-user-type, #registering-a-guard.
 
 - Go hides secrets with `json:"-"`; Rust forces it at compile time (`PasswordHash`, `RememberToken`, `Encrypted<T>` do not implement `Serialize`).
-- Custom user lookup: Go embeds `auth.ModelUsers[User]` and overrides `Find` / `FindForLogin`, registered with `Users: []laravel.UserProvider{laravel.Users[models.User](models.Users{})}` (`go:docs/authentication.md` L116-153). Rust implements the provider for `auth.session::<P>()`; the docs suggest middleware for suspended accounts instead (`rust:docs/authentication.md` L101).
-- Auth pages: Go uses route names `login`, `dashboard`/`home`, `password.reset`, `verification.notice`, `verification.verify` (`go:docs/authentication.md` L158-174). Rust uses attributes `#[laravel::auth::page(login|home|reset_password|verification_notice|verify_email)]` on handlers (`rust:docs/authentication.md` L108-127).
+- Custom user lookup: Go embeds `auth.ModelUsers[User]` and overrides `Find` / `FindForLogin` / `FindByEmail` (no row, or `auth.ErrUserNotFound` to turn a found user away), registered with `Users: []laravel.UserProvider{laravel.Users[models.User](models.Users{})}` (`go:docs/authentication.md` #finding-users-yourself). Rust implements the provider for `auth.session::<P>()`; the docs suggest middleware for suspended accounts instead (`rust:docs/authentication.md` #registering-a-guard).
+- Auth pages: Go uses route names `login`, `dashboard`/`home`, `password.reset`, `password.confirm`, `two-factor.challenge`, `verification.notice`, `verification.verify` (`go:docs/authentication.md` #naming-pages). Rust uses attributes `#[laravel::auth::page(login|home|reset_password|confirm_password|two_factor_challenge|verification_notice|verify_email)]` on handlers (`rust:docs/authentication.md` #marking-pages).
 
 ### 1.2 Login, logout, current user
 
 | Go | Rust |
 |---|---|
 | `auth.Attempt(r, email, pw, remember) error` | `auth.attempt(&email, &pw).remember(b).await?` (returns the user) |
+| `auth.AttemptThrottled(r, email, pw, remember, rate.PerMinute(3))` | `auth.attempt(&email, &pw).throttle(Limit::per_minute(3)).await?` |
 | `auth.Validate[models.User](r, email, pw) (*User, error)` (nil = bad creds) | `auth.validate(&email, &pw).await? -> Option<User>` |
 | `auth.Login(r, &user, remember)` | `auth.login(&user).remember(true).await?` |
 | `auth.Logout(r)` | `auth.logout().await?` |
+| `auth.LogoutCurrentDevice(r)`, `auth.LogoutOtherDevices(r, pw)` | `auth.logout_current_device()`, `auth.logout_other_devices(&pw)` |
+| `auth.RequirePassword{}` + `auth.ConfirmPassword(r, pw)` | `RequirePassword` + `auth.confirm_password(&pw)` |
 | `auth.UpdatePassword(r, pw)` (hashes, logs out other devices) | `auth.update_password(&pw).await?` |
-| `auth.CheckPassword(r, pw) bool`, rule `auth.CurrentPassword` | `#[validate(current_password)]` |
+| `auth.CheckPassword(r, pw) bool`, rule `auth.CurrentPassword` | `auth.check_password(&password).await?` on the `Auth<User>` argument, `#[validate(current_password)]` |
 | `r.User[models.User]()` (nil for guest) | extractor `Authenticated<User>` (derefs to `User`) |
 | `auth.User[models.User](ctx)` | `auth.user().await? -> Option<User>`; `request.user().await?` with type annotation |
 | `auth.Check(ctx) bool`, `auth.ID(ctx) string` (`""` for guest) | `auth.check().await?`, `auth.id().await? -> Option<Id>`, `request.authenticated().await?` |
@@ -2458,13 +2622,15 @@ Evidence: `go:docs/authentication.md` L39-109, `rust:docs/authentication.md` L39
 | middleware `auth.Authenticate{}`, `auth.RedirectIfAuthenticated{}` | `Authenticate`, `RedirectIfAuthenticated` |
 | `auth.ErrUnauthenticated` ("Unauthenticated.") | `Unauthenticated` error ("Unauthenticated.") |
 
-Evidence: `go:src/auth/guard.go` L521-572, `go:src/auth/auth.go` L69-113, `go:src/auth/middleware.go` L127-136, `rust:docs/authentication.md` L135-345, `rust:crate/laravel-rust-http-0.1.4/src/auth/middleware.rs` L47.
+Evidence: `go:src/auth/guard.go` `Attempt`, `Validate`, `go:src/auth/auth.go` `User`, `Check`, `go:src/auth/middleware.go` `RedirectIntended`, `RedirectIntendedRoute`, `rust:docs/authentication.md` #attempting-a-login, `rust:crate/laravel-rust-http/src/auth/middleware.rs` `handle`.
 
 Semantic notes:
 - Go loads the session user before the handler (DB error fails the request in middleware; `r.User` cannot fail). Rust loads lazily and caches per request, so `auth.user().await?` is fallible.
-- Wrong credentials: both return a validation error "These credentials do not match our records." on the username field, `422` for JSON (`go:src/auth/guard.go` L35, `rust:docs/authentication.md` L165).
+- Wrong credentials: both return a validation error "These credentials do not match our records." on the username field, `422` for JSON (`go:src/auth/guard.go` `failed`, `rust:docs/authentication.md` #attempting-a-login).
+- Both throttle logins by default: five attempts a minute per login and client network, then a message on the login field, or a 429 for JSON. An app written for 0.1 had no such limit.
 - Both rehash on login when `BCRYPT_ROUNDS` changed.
-- No logged-in user in jobs/commands: Go has `auth.WithUser(ctx, &user)` so `auth.User`/`auth.Authorize` work in a job (`go:src/auth/auth.go` L177). Rust has no equivalent; call the policy on the model (`user.can(...)`, `user.authorize(...)`).
+- Both dispatch the same auth events (`LoggedIn`, `LoginFailed`, `PasswordReset`, `LoginThrottled`, ..): Go `auth.LoggedIn[models.User]`, Rust `laravel::auth::events::LoggedIn<User>`.
+- No logged-in user in jobs/commands: Go has `auth.WithUser(ctx, &user)` so `auth.User`/`auth.Authorize` work in a job (`go:src/auth/auth.go` `WithUser`). Rust has no equivalent; call the policy on the model (`user.can(...)`, `user.authorize(...)`).
 
 ### 1.3 Session and remember-cookie wire format (why sessions do NOT survive)
 
@@ -2473,15 +2639,15 @@ Semantic notes:
 | User in session | two dot keys: `_auth.web.id` (string) and `_auth.web.fingerprint` -> `{"_auth":{"web":{"id":"42","fingerprint":"<hex>"}}}` | one key `_auth.web` = `Stored{id: U::Id, fingerprint}` -> `{"_auth":{"web":{"id":42,"fingerprint":"<hex>"}}}` |
 | Session store payload | `{"token","data":{...},"flash_new","flash_old","previous_url"}` | flat Laravel attributes `{"_token", "_flash":{"new","old"}, "_previous":{"url"}, ...}` |
 | Cookie driver value | `{"id","session":{...payload...},"expires"}` | `{"id","data":{...attributes...},"expires"}` |
-| `remember_web` cookie plaintext | `{"id":"42","token":"..","fingerprint":".."}` | `{"id":42,"token":"..","fingerprint":".."}` |
+| `remember_web` cookie plaintext | `{"id":"42","token":"..","fingerprint":"..","expires":..}` | `{"id":42,"token":"..","fingerprint":"..","expires":..}` |
 | Fingerprint | hex HMAC-SHA256(current raw key, password hash) | same (`hmac::sign(key, [hash])`) |
 | Cookie encryption | `crypt` payload of `hex(HMAC-SHA1(key, name+"v2"))+"|"+value` | same |
 | Session ID | 40 alphanumerics | 40 alphanumerics |
 | Intended URL key | `url.intended` | `url.intended` |
 
-Evidence: `go:src/session/session.go` L56-67, `go:src/middleware/session.go` L126-130, `go:src/auth/guard.go` L28-35, L148-153, L405-411, L431-439, L465-495, `go:src/cookie/cookie.go` L68-98; `rust:crate/laravel-rust-http-0.1.4/src/auth/mod.rs` L159, L259, L609; `.../auth/guard.rs` L30, L216-230, L647-725, L836-842; `.../session/mod.rs` L116, L321, L516; `.../session/middleware.rs` L51-57, L268-287; `.../cookie/mod.rs` L194-215; `rust:crate/laravel-rust-core-0.1.4/src/crypt/hmac.rs`.
+Evidence: `go:src/session/session.go` `UserIDKey`, `payload`, `go:src/middleware/session.go` `cookiePayload`, `go:src/auth/guard.go` `rememberCookie`, `fingerprintKey`, `remembered`, `go:src/cookie/cookie.go` `Encrypt`, `Decrypt`; `rust:crate/laravel-rust-http/src/auth/mod.rs` `INTENDED`, `Id`, `SESSION_KEY`; `.../auth/guard.rs` `COOKIE`, `Stored`, `Remembered`; `.../session/mod.rs` `start`, `previous_url`, `USER_ID_KEY`; `.../session/middleware.rs` `CookiePayload`, `decode`, `encode`; `.../cookie/mod.rs` `pull`, `forget`; `rust:crate/laravel-rust-core/src/crypt/hmac.rs`.
 
-Result: the encrypted cookies decrypt on both sides (same crypto), but the decoded session is unreadable (shape) and the remember cookie fails `serde`/`json.Unmarshal` on the `id` type, so the user is treated as a guest and the cookie is forgotten. Nothing breaks; everyone logs in again. A `String` `Id` in Rust would match Go's remember cookie, but the session payload still would not.
+Result: the encrypted cookies decrypt on both sides (same crypto), but the decoded session is unreadable (shape) and the remember cookie fails `serde`/`json.Unmarshal` on the `id` type, so the user is treated as a guest. Nothing breaks; everyone logs in again (run). Only Rust also deletes the cookie, so after a switch back Go's users who opened the Rust app have lost theirs, and Rust's users still have it (run). With a `String` or UUID id the two remember cookies have the same shape, so they may log users back in (read, not run); the session payload still differs.
 
 ### 1.4 Stateless auth (API tokens) and optional auth on public routes
 
@@ -2489,10 +2655,10 @@ Go:
 ```go
 func User(r *web.Request) (*models.User, error) {
 	token := r.BearerToken()
-	if token == "" { return nil, nil }
+	if token == "" { return nil, auth.ErrUserNotFound }
 	sum := sha256.Sum256([]byte(token))
-	user, err := model.Query[models.User]().Where("api_token", "=", hex.EncodeToString(sum[:])).First(r)
-	return auth.Found(&user, err)           // not-found -> nil, nil
+	user, err := model.Query[models.User]().WhereEq("api_token", hex.EncodeToString(sum[:])).First(r)
+	return &user, err                       // no row = no user
 }
 route.Middleware(auth.Via(apitokens.User)).Get("/me", users.Me)
 ```
@@ -2502,21 +2668,41 @@ Rust:
 pub struct ApiTokens;
 impl RequestGuard for ApiTokens {
     type User = User;
-    async fn user(&self, request: &Request) -> laravel::Result<Option<User>> {
+    async fn user(&self, request: &mut Request) -> laravel::Result<Option<User>> {
         let Some(token) = request.bearer_token() else { return Ok(None) };
         User::first_where(User::api_token.eq(hex::encode(Sha256::digest(token)))).await
     }
 }
 route.middleware(Authenticate::via::<ApiTokens>()).group(|route| { route.get("/me", users::me); });
 ```
-Evidence: `go:docs/authentication.md` L621-670, `go:src/auth/middleware.go` L80-118, `rust:docs/authentication.md` L475-527.
+Evidence: `go:docs/authentication.md` #stateless-authentication, `go:src/auth/middleware.go` `Via`, `rust:docs/authentication.md` #request-guards.
 
-- Both guards are required-only: nil/`None` -> `401` (JSON) or login redirect. Neither has an "optional" mode.
-- Optional auth (public route that still sees the viewer): both real ports wrote their own middleware. Go port stores the user under its own context key (`go:port/api/auth.go` L18-63, `ResolveUser`); `auth.WithUser(ctx, &user)` is the framework hook if you want `auth.User`/`auth.Can` to work. Rust port inserts `CurrentUser(user)` into `request.extensions_mut()` and reads it with `request.extension::<CurrentUser>()` (`rust:port/src/http/auth.rs` L40-70).
+- No user -> `401` (JSON) or login redirect. Public routes that still see the viewer: Go `auth.Via(apitokens.User).Optional()`, Rust `Authenticate::via::<ApiTokens>().optional()`. Several guards: `.Or(..)` / `.or::<G>()`, and `.OrSession()` / `.or_session()`.
+- A middleware that an older app wrote for optional auth can go, once the route diff and the replay show the same answers.
 - Go needs `crypto/sha256` + `encoding/hex` (stdlib); Rust needs `cargo add sha2 hex`.
 - Login/logout/update_password on session-less routes: Go returns an error ("needs a session"), Rust a server error.
 
-### 1.5 Testing auth
+### 1.5 Built-in API tokens
+
+| | Go | Rust |
+|---|---|---|
+| turn on | `m.Tokens = true`, `m.TokenPrefix = "acme_"` in `bootstrap/app.go` | `auth.tokens().prefix("acme_")` in `with_auth` |
+| table | `auth.CreateTokensTable` | `laravel::auth::tokens_table!()` |
+| issue | `auth.CreateToken(r, &user, "ci", auth.WithScopes("orders:read"), auth.ExpiresIn(d))`, then `.PlainText()` | `PersonalAccessToken::create(&user, "ci").scopes(["orders:read"]).expires_in(d).await?` |
+| protect | `auth.Authenticate{}`, `auth.RequireScopes(..)`, `auth.RequireAnyScope(..)` | `Authenticate`, `RequireScopes::all([..])`, `RequireScopes::any([..])` |
+| check | `auth.TokenCan(r, "orders:read")` | `user.token_can("orders:read")` |
+| list, revoke | `auth.Tokens`, `auth.FindToken`, `token.Revoke(r)`, `auth.RevokeAllTokens` | `PersonalAccessToken::of`, `::find`, `token.revoke()`, `::revoke_all` |
+| prune | `auth:prune-tokens --hours` | same |
+
+- Same plain text, same digest, same `scopes` JSON: tokens issued before the move keep working, a missing scope gives 403 and an expired token 401 (run).
+- Both need the session guard registered, also in an app with only an API: the tokens use its user provider.
+- Not Sanctum: a `personal_access_tokens` table with `tokenable_type` came from PHP. Keep the source's own guard for it, never run the framework's migration over it.
+
+### 1.6 Two-factor
+
+Go: field `TwoFactor *crypt.Encrypted[auth.TwoFactorCredentials]` with `json:"-"`, methods `TwoFactorAccount()` and `TwoFactorCredentials()`; `auth.Attempt` returns `auth.ErrTwoFactorRequired`, then `auth.CompleteTwoFactorChallenge(r, code)`. Rust: field `two_factor: Option<Encrypted<TwoFactorCredentials>>` with `#[serde(skip)]`; `auth.attempt` stops with the redirect, then `two_factor.challenge(&code)` on `TwoFactor<User>`. `auth.Login` / `auth.login` skip the challenge on both: use `auth.LoginWithTwoFactor` / `auth.login(&user).with_two_factor()`. JSON logins get `{"two_factor":true}` on both. The stored secret differs: section 0.1.
+
+### 1.7 Testing auth
 
 | Go | Rust |
 |---|---|
@@ -2525,24 +2711,24 @@ Evidence: `go:docs/authentication.md` L621-670, `go:src/auth/middleware.go` L80-
 | factory user password is `password` | `create!(User::factory() { password: "password" })` |
 | (n/a) | `assert_authenticated()`, `assert_authenticated_as(&user)`, `assert_guest()` |
 
-Evidence: `go:docs/authentication.md` L673-717, `rust:docs/authentication.md` L530-583.
+Evidence: `go:docs/authentication.md` #testing, `rust:docs/authentication.md` #testing.
 
 ---
 
 ## 2. Authorization
 
-Go: an ability is a function `func(user *U) error` returned by a constructor; Rust: a `#[policy]` impl with methods.
+Go: an ability is a function `func(ctx context.Context, user *U) error` returned by a constructor; Rust: a `#[policy]` impl with methods.
 
 Go (`policies/posts.go`):
 ```go
 func UpdatePost(post *models.Post) auth.Ability[models.User] {
-	return func(user *models.User) error {
+	return func(_ context.Context, user *models.User) error {
 		if user.ID != post.UserID { return auth.Deny("You do not own this post.") }
 		return nil
 	}
 }
 func ViewPost(post *models.Post) auth.GuestAbility[models.User] { // user may be nil
-	return func(user *models.User) error { return auth.Allow(post.Published || user != nil && user.ID == post.UserID) }
+	return func(_ context.Context, user *models.User) error { return auth.Allow(post.Published || user != nil && user.ID == post.UserID) }
 }
 if err := auth.Authorize(r, policies.UpdatePost(&post)); err != nil { return web.Fail(err) }
 canDelete, err := auth.Can(r, policies.DeletePost(&post))
@@ -2569,18 +2755,19 @@ let can_delete = user.can(PostPolicy::delete, &post).await?;
 | `auth.DenyWithStatus(401)` | `Access::deny_with_status(401)` |
 | `auth.Ability[U]` / `auth.GuestAbility[U]` (nil user) | method taking `&User` / `Option<&User>` |
 | admin bypass: wrap abilities (`orAdmin(...)`) | `fn before(user, ability) -> Option<bool>` hook |
-| DB-querying ability: constructor takes `ctx`, returns `error` | `pub async fn ... -> laravel::Result<Access>` |
+| DB-querying ability: use the ability's own `ctx` | `pub async fn ... -> laravel::Result<Access>` |
 | extra args: constructor args `policies.MovePost(&post, &cat)` | tuple `user.authorize(PostPolicy::move_to, (&post, &cat))` |
 | no record: `policies.CreatePost()` | `user.authorize(PostPolicy::create, ())` |
 | `auth.Authorize(ctx, ability)`, `auth.Can(ctx, ability)` | `user.authorize/can`, `auth.authorize`, `request.authorize/can` |
-| `auth.Allows(&user, ability)`, `auth.AuthorizeFor(&user, ability)`, or call `ability(&user)` | `user.can(..)`, `team.authorize(..)` (`impl Authorizable for Team {}`) |
+| `auth.Allows(ctx, &user, ability)`, `auth.AuthorizeFor(ctx, &user, ability)` | `user.can(..)`, `team.authorize(..)` (`impl Authorizable for Team {}`) |
 | form `func (UpdatePost) Authorize(r) error` | `#[validate(authorize(PostPolicy::update, route("post")))]` |
 | view `{{if can (updatePost .Post)}}` | pass `can` data into Jinja: `{% if can.update %}` |
 
-Evidence: `go:src/auth/policy.go` L76-142, `go:docs/authorization.md` L33-490, `rust:docs/authorization.md` L32-520, `rust:crate/laravel-rust-http-0.1.4/src/auth/policy.rs` L10.
+Evidence: `go:src/auth/policy.go` `unauthorized`, `Allow`, `go:docs/authorization.md` #writing-policies, `rust:docs/authorization.md` #writing-policies, `rust:crate/laravel-rust-http/src/auth/policy.rs` `UNAUTHORIZED`.
 
-- Default denial on both: `403` "This action is unauthorized." (`go:src/auth/policy.go` L76, `rust:.../auth/policy.rs` L10). JSON body key `message` on both (test examples assert `message`).
-- Guest hitting a non-guest ability: Go returns unauthenticated; Rust `Option<&User>` must be declared to allow guests.
+- Default denial on both: `403` "This action is unauthorized." (`go:src/auth/policy.go` `unauthorized`, `rust:crate/laravel-rust-http/src/auth/policy.rs` `UNAUTHORIZED`). JSON body key `message` on both (test examples assert `message`).
+- Guest hitting a non-guest ability: `403` from `Authorize`, `false` from `Can`, on both.
+- Inertia props: Go passes `policies.UpdatePost(&post).Allowed` as a lazy prop; Rust computes the `can` data.
 
 ---
 
@@ -2596,14 +2783,14 @@ Evidence: `go:src/auth/policy.go` L76-142, `go:docs/authorization.md` L33-490, `
 | `auth.VerifyEmail[models.User](r)` | `verification.verify().await?` |
 | `auth.ErrInvalidVerificationLink` (403) | `InvalidVerificationLink` / `InvalidSignature` (403) |
 | `auth.RequireVerifiedEmail{}` | `RequireVerifiedEmail` |
-| `user.EmailVerifiedAt != nil` | `#[derive(MustVerifyEmail)]`, `user.has_verified_email()` |
+| `auth.MustVerifyEmail`: methods `HasVerifiedEmail()`, `EmailForVerification()` | `#[derive(MustVerifyEmail)]`, `user.has_verified_email()` |
 | test: `emails.Queued[auth.ResetPasswordEmail]()` | `mail::fake()` ... |
 
 Evidence: `go:docs/passwords.md`, `go:docs/verification.md`, `rust:docs/passwords.md`, `rust:docs/verification.md`.
 
 Wire:
-- Reset token cache entry: same key `password_reset:web:<id>`, same signed value `token + "\n" + email`, same HMAC-SHA256 hex, 60-minute lifetime, 60-second resend window. Field names differ: Go `{"signature","created"}`, Rust `{"hash","created"}`. Outstanding reset links break across the switch. (`go:src/auth/passwords.go` L23-27, L94, L200-208; `rust:crate/laravel-rust-0.1.4/src/auth/passwords.rs` L26-29, L93-100, L207, L291, L323)
-- Verification link: `{id}` + `{hash}` = hex SHA-1 of the email on both, 60-minute temporary signed route (`go:src/auth/verification.go` L34, L167; `rust:.../auth/verification.rs` L152-157, L230). Signed URLs: both HMAC-SHA256 hex keyed with the raw `APP_KEY` string (`go:src/urls/signed.go` L130, L203-208; `rust:crate/laravel-rust-http-0.1.4/src/routing/signed.rs` L132-140, L235-238). Keep the same route path (Go docs use `/email/verify/{id}/{hash}`, Rust docs `/verify-email/{id}/{hash}`); links already sent only work if the path matches. Not tested end to end.
+- Reset token cache entry: same key `password_reset:web:<id>`, same signed value `token + "\n" + email`, same HMAC-SHA256 hex, 60-minute lifetime, 60-second resend window. Field names differ: Go `{"signature","created"}`, Rust `{"hash","created"}`. Outstanding reset links break across the switch: section 0 has the 500 and its remedy. (`go:src/auth/passwords.go` `resetEntry`, `SendResetLinkWith`, `resetKey`; `rust:crate/laravel-rust/src/auth/passwords.rs` `LIFETIME`, `RESEND_WINDOW`, `Entry`)
+- Verification link: `{id}` + `{hash}` = hex SHA-1 of the email on both, 60-minute temporary signed route (`go:src/auth/verification.go` `VerificationLink`, `emailHash`; `rust:crate/laravel-rust-http/src/auth/verification.rs` `verify_of`). Signed URLs: both HMAC-SHA256 hex keyed with the raw `APP_KEY` string (`go:src/urls/signed.go` `sign`, `mac`; `rust:crate/laravel-rust-http/src/routing/signed.rs` `sign_path`, `signing_key`). Keep the same route path (Go docs use `/email/verify/{id}/{hash}`, Rust docs `/verify-email/{id}/{hash}`); links already sent only work if the path matches (run, with the source's path kept).
 
 ## 4. Social login
 
@@ -2615,7 +2802,7 @@ Wire:
 | `client.FakeSocial(..)` | `social::fake()` |
 | `Provider *social.Provider` field | `provider: Option<Provider>` |
 
-Same env (`GOOGLE_CLIENT_ID`, `..._REDIRECT_URI`, `GITHUB_URL`), same migration (`password` nullable, `provider`, `provider_id`, unique pair), same stored provider strings `google`/`github`/`microsoft` (`go:src/auth/social/social.go` L56, `rust:.../auth/social/mod.rs` L84-92). OAuth state lives in the session, so a login started before the switch fails with invalid state.
+Same env (`GOOGLE_CLIENT_ID`, `..._REDIRECT_URI`, `GITHUB_URL`), same migration (`password` nullable, `provider`, `provider_id`, unique pair), same stored provider strings `google`/`github`/`microsoft` (`go:src/auth/social/social.go` `Google`, `rust:crate/laravel-rust/src/auth/social/mod.rs` `GOOGLE`). OAuth state lives in the session, so a login started before the switch fails with invalid state.
 
 ---
 
@@ -2626,12 +2813,12 @@ Same env (`GOOGLE_CLIENT_ID`, `..._REDIRECT_URI`, `GITHUB_URL`), same migration 
 | `hash.Make(ctx, pw) (string, error)` | `hash::make(&pw).await? -> PasswordHash` (runs on `spawn_blocking`) |
 | `hash.Check(pw, hashed) bool` (no ctx) | `hash::check(&pw, &hash).await -> bool` |
 | `hash.NeedsRehash(ctx, hashed)` | `hash::needs_rehash(&hash)` |
-| `hasher.CheckLogin(pw, hashed)` (`""` = no user) | `hash::check_login(&pw, Option<&PasswordHash>)` |
+| `hash.From(ctx).CheckLogin(pw, hashed)` (`""` = no user) | `hash::check_login(&pw, Option<&PasswordHash>)` |
 | rule `hash.Password` on a `string` field | field type `laravel::hash::Password` + `#[validate(password)]` |
 | `hash.ErrTooLong` (422, "The password may not be longer than 72 bytes.") | same message, `MAX_PASSWORD_BYTES = 72` |
 | `hash.Hasher{Rounds: n}`, `MinRounds`/`MaxRounds` | `valid_rounds(n)` 4..=31 |
 
-Evidence: `go:src/hash/hash.go` L22-24, L42-59, L106-205; `rust:crate/laravel-rust-core-0.1.4/src/hash/mod.rs` L13-33, L58-162, L173, L185.
+Evidence: `go:src/hash/hash.go` `MaxBytes`, `MinRounds`, `Make`; `rust:crate/laravel-rust-core/src/hash/mod.rs` `ROUNDS`, `valid_rounds`, `make`.
 
 - Both write `$2y$` (Go rewrites Go's `$2a$`), both verify `$2y$/$2b$/$2a$`, both treat a non-`$2y$` hash as needing rehash. `BCRYPT_ROUNDS=12` default on both.
 - Rust `create!(User { password: &form.password })` hashes for you; Go must call `hash.Make` before `model.Create`.
@@ -2649,7 +2836,7 @@ Evidence: `go:src/hash/hash.go` L22-24, L42-59, L106-205; `rust:crate/laravel-ru
 | column `*crypt.Encrypted[string]` + `json:"-"` | `Option<Encrypted<String>>` + `#[serde(skip)]` |
 | `crypt.NewEncrypted(v)`, `.Value`, `.UsesPreviousKey()` | deref to value, `into_inner()`, `uses_previous_key()` |
 
-Wire (identical): base64(JSON `{"iv","value","mac","tag"}`), CBC tag `""` + MAC = hex HMAC-SHA256(key, iv_b64 + value_b64); GCM 12-byte IV, 16-byte tag, mac `""`; key `base64:` prefix accepted; `APP_CIPHER` default `aes-256-cbc`; `APP_PREVIOUS_KEYS` comma list tried in order. Evidence: `go:src/crypt/crypt.go` L53-69, L179-194, L334-458; `rust:crate/laravel-rust-core-0.1.4/src/crypt/mod.rs` L106-160, L327-464, L572-585; `rust:crate/laravel-rust-core-0.1.4/src/config/app.rs` L37-40; `go:src/config/config.go` L290-291.
+Wire (identical): base64(JSON `{"iv","value","mac","tag"}`), CBC tag `""` + MAC = hex HMAC-SHA256(key, iv_b64 + value_b64); GCM 12-byte IV, 16-byte tag, mac `""`; key `base64:` prefix accepted; `APP_CIPHER` default `aes-256-cbc`; `APP_PREVIOUS_KEYS` comma list tried in order. Evidence: `go:src/crypt/crypt.go` `AES256CBC`, `cipherNames`, `parseKey`; `rust:crate/laravel-rust-core/src/crypt/mod.rs` `Cipher`, `GCM_TAG_SIZE`, `encrypt_bytes`; `rust:crate/laravel-rust-core/src/config/app.rs` `App`; `go:src/config/config.go` `FromEnv`.
 
 Traps:
 - `Encrypt(value)` / `Encrypted[T]` for non-strings encrypts JSON. Go JSON uses Go field names unless tagged (`OrderID`), Rust uses serde names (`order_id`). Match them or decryption "succeeds" and then fails to decode (`go:src/crypt/encrypted.go` Decrypt error "the value decrypted, but it isn't the JSON of a ...").
@@ -2664,14 +2851,14 @@ Traps:
 
 | Go | Rust |
 |---|---|
-| mailable: struct with `Build() mail.Message` | `#[derive(Mailable)] #[mail(subject = "..", view = "..")]` or `impl Mailable { fn build(&self) -> laravel::Result<Message> }` |
+| mailable: struct with `Build(ctx context.Context) mail.Message` | `#[derive(Mailable)] #[mail(subject = "..", view = "..")]` or `impl Mailable { fn build(&self) -> laravel::Result<Message> }` |
 | `mail.To(user).Send(ctx, m)` | `mail::to(&user).send(m).await?` |
 | `mail.To(user).Queue(ctx, m)` | `mail::to(&user).queue(m).await?` |
 | `mail.Queue(ctx, m)` (recipient inside `Build`) | `mail::queue(m).await?` (`#[mail(to)]` field) |
 | `mail.Use("ses")` | `mail::mailer("ses")` |
 | `.CC(..).BCC(..)`, `.OnConnection(..).OnQueue(..).Delay(..)` | `.cc(..).bcc(..)`, `.on_connection(..).on_queue(..).delay(..)` |
 | `mail.Addr("a@b", "Name")`, `func (u User) MailAddress() mail.Address` | `("a@b", "Name")`, `impl From<&User> for Address` |
-| `mail.AttachData(b, name)`, `AttachFile`, `AttachURL` | `#[mail(attach)]` field |
+| `mail.AttachData(b, name)`, `AttachFile`, `AttachURL` | `#[mail(attach)]` field, `Attachment::from_path`, `::from_url` |
 | `mail.Render(r, m)` | `mail::render(m)` |
 | (none) | `send_background(m)?` |
 
@@ -2679,8 +2866,8 @@ Evidence: `go:docs/mail.md`, `rust:docs/mail.md`. Queued mail in Go is rendered 
 
 ### 7.2 Notifications
 
-Go: `func (n InvoicePaid) Messages(user *models.User) (notification.Messages, error)` returning `{Mail: ..., Channels: []any{sms.Text{..}, slack.Message{..}}}`. Rust: `#[notification] impl InvoicePaid { fn mail(&self, user: &User) -> impl Mailable; fn sms(..) -> String; fn slack(..) -> laravel::Result<Message> }`.
-Routing: Go methods `MailAddress()`, `SMSNumber() string`, `SlackRoute() slack.Route`; Rust traits `ReceivesMail::mail_address -> Option<Address>`, `ReceivesSms::sms_number -> Option<PhoneNumber>`, `ReceivesSlack::slack_route -> Option<Route>`. Sending: `notification::to(&user).queue(n).await?` / `.send(n)`. Evidence: `go:docs/notifications.md` L28-236, `rust:docs/notifications.md` L27-216.
+Go: `func (n InvoicePaid) Messages(ctx context.Context, user *models.User) (notification.Messages, error)` returning `{Mail: ..., Channels: []any{sms.Text{..}, slack.Message{..}}}`. Rust: `#[notification] impl InvoicePaid { fn mail(&self, user: &User) -> impl Mailable; fn sms(..) -> String; fn slack(..) -> laravel::Result<Message> }`.
+Routing: Go methods `MailAddress()`, `SMSNumber() string`, `SlackRoute() slack.Route`; Rust traits `ReceivesMail::mail_address -> Option<Address>`, `ReceivesSms::sms_number -> Option<PhoneNumber>`, `ReceivesSlack::slack_route -> Option<Route>`. Sending: `notification::to(&user).queue(n).await?` / `.send(n)`. Evidence: `go:docs/notifications.md` #writing-notifications, `rust:docs/notifications.md` #writing-notifications.
 
 ### 7.3 Slack and SMS
 
@@ -2700,12 +2887,13 @@ Evidence: `go:docs/slack.md`, `go:docs/sms.md`, `rust:docs/slack.md`, `rust:docs
 
 | Purpose | Go job name | Rust job name |
 |---|---|---|
-| queued mail | `laravel.mail.deliver` (`go:src/mailers.go` L68) | `laravel.mail.deliver.v1` |
-| queued notification | `laravel.notification.deliver` (`go:src/notifications.go` L30) | per channel: channel `NAME` (`rust:crate/laravel-rust-notifications-0.1.4/src/notification.rs` L228, L396) |
-| SMS | `laravel.sms.deliver` (`go:src/texts.go` L30) | `laravel.sms.deliver.v1` (`.../sms/pending.rs` L285) |
-| Slack | `laravel.slack.action` | `laravel.slack.deliver.v1` |
-| broadcast | `laravel.broadcast.deliver` (`go:src/broadcasting.go` L75) | `laravel.broadcast.deliver.v1` (`rust:crate/laravel-rust-events-0.1.4/src/broadcast.rs` L223) |
-| workflow advance | `laravel.workflow.advance` (`go:src/workflow/advance.go` L370) | `laravel.workflow.advance.v1` |
+| queued mail | `laravel.mail.deliver` (`go:src/mailers.go` `JobName`) | `laravel.mail.deliver.v1` |
+| queued notification | `laravel.notification.deliver` (`go:src/notifications.go` `JobName`) | per channel: channel `NAME` (`rust:crate/laravel-rust-notifications/src/notification.rs` `NAME`) |
+| SMS | `laravel.sms.deliver` (`go:src/texts.go` `JobName`) | `laravel.sms.deliver.v1` (`.../sms/pending.rs` `NAME`) |
+| Slack notification | `laravel.notification.deliver` | `laravel.slack.deliver.v1` |
+| Slack action | `laravel.slack.action` | the action's own name |
+| broadcast | `laravel.broadcast.deliver` (`go:src/broadcasting.go` `JobName`) | `laravel.broadcast.deliver.v1` (`rust:crate/laravel-rust-events/src/broadcast.rs` `NAME`) |
+| workflow advance | `laravel.workflow.advance` (`go:src/workflow/advance.go` `JobName`) | `laravel.workflow.advance.v1` |
 | search sync | `laravel.search.sync` | `laravel.search.sync` |
 
 Rust names found with `grep -rho '"laravel\.[a-z_.0-9]*"'` over the rust crates. Drain these queues before switching.
@@ -2727,7 +2915,7 @@ Rust names found with `grep -rho '"laravel\.[a-z_.0-9]*"'` over the rust crates.
 | `cfg.Filesystems.Disks["x"] = config.LocalDisk{Root: ..}` | `filesystems.add_disk("x", LocalDisk::new(..))` |
 | invalid path -> error matching `fs.ErrInvalid` | `storage::InvalidPath` |
 
-Same disks and roots (`local` = `storage/app/private`, `public` = `storage/app/public`), same `FILESYSTEM_DISK`/`AWS_*` env. Evidence: `go:docs/filesystem.md` L37-38, L205; `rust:docs/filesystem.md` L36-37, L201. Local temporary URLs are signed URLs (section 3), so links minted just before the switch should keep working if the route path matches (not tested).
+Same disks and roots (`local` = `storage/app/private`, `public` = `storage/app/public`), same `FILESYSTEM_DISK`/`AWS_*` env, except `AWS_PREFIX`, which only Rust reads. Evidence: `go:docs/filesystem.md` #configuration, #obtaining-disk-instances; `rust:docs/filesystem.md` #configuration, #obtaining-disk-instances. Local temporary URLs are signed URLs (section 3), so links minted just before the switch should keep working if the route path matches (not tested).
 
 ---
 
@@ -2742,18 +2930,18 @@ Same disks and roots (`local` = `storage/app/private`, `public` = `storage/app/p
 | `cache.Flexible(ctx, k, fresh, stale, fn)` | `cache::flexible(k, fresh, stale, async \|\| ..)` |
 | `cache.Increment(ctx, k, by) (int64, bool, error)` (negative to decrement) | `cache::increment(k, by) -> Option<i64>`, `cache::decrement` |
 | `cache.IncrementOrAdd(ctx, k, by, ttl)` | `cache::increment_or_add(k, by, ttl)` |
-| `cache.Forget`, `cache.Flush`, `cache.Memo(r)` | `cache::forget`, `cache::flush`, `cache::memo()?` |
-| `cache.Named(ctx, "database")` | `cache::store("database")?` |
-| `cache.Lock(ctx, name, ttl)`, `cache.RestoreLock(ctx, name, owner)` | `cache::lock(name, ttl)?`, `cache::restore_lock(name, &owner)?` |
+| `cache.Forget`, `cache.Flush`, `cache.Memo()` | `cache::forget`, `cache::flush`, `cache::memo()?` |
+| `cache.Use("database")`, then the same methods | `cache::store("database")?` |
+| `cache.Lock(name, ttl)`, `cache.RestoreLock(name, owner)` | `cache::lock(name, ttl)?`, `cache::restore_lock(name, &owner)?` |
 | migration `cache.CreateTables` | `laravel::cache::tables!()` |
 
-Evidence: `go:src/cache/context.go` L32-205, `go:docs/cache.md`, `rust:docs/cache.md`.
+Evidence: `go:src/cache/context.go` `Memo`, `go:docs/cache.md`, `rust:docs/cache.md`.
 
 Wire:
-- Prefix: `CACHE_PREFIX`, else `slug(APP_NAME) + "_cache_"` on both (`go:src/config/config.go` L316, L428-442; `rust:crate/laravel-rust-core-0.1.4/src/config/cache.rs` L78-81, L451-453). Go's slug is its own (ASCII letters/digits joined by `_`); Rust uses `slug_with("_")` (`.../config/app.rs` L160-164). Set `CACHE_PREFIX` explicitly so the two cannot diverge.
-- Values: JSON on both (`go:src/cache/cache.go` L1, L514, L538; `rust:crate/laravel-rust-cache-0.1.4/src/cache/repository.rs` L689, L711).
-- Database store: tables `cache` (`key`,`value`,`expiration` timestamp) and `cache_locks` (`key`,`owner`,`expiration`) on both (`go:src/cache/database.go` L13-19, L89, L181; `rust:crate/laravel-rust-0.1.4/src/cache/database.rs` L93-99, L149-170).
-- Flexible metadata key `laravel:flexible:created:<key>` (Unix ms) on both (`go:src/cache/cache.go` L466; `rust:.../repository.rs` L896).
+- Prefix: `CACHE_PREFIX`, else `slug(APP_NAME) + "_cache_"` on both (`go:src/config/config.go` `FromEnv`, `slug`; `rust:crate/laravel-rust-core/src/config/cache.rs` `from_env`, `prefix`). Go's slug is its own (ASCII letters/digits joined by `_`); Rust uses `slug_with("_")` (`.../config/app.rs` `slug`). At the switch set a `CACHE_PREFIX` that differs from the source's: some framework entries share a key but not a format (section 0).
+- Values: JSON on both (`go:src/cache/cache.go` `decode`, `encode`; `rust:crate/laravel-rust-cache/src/cache/repository.rs` `encode`, `decode`).
+- Database store: tables `cache` (`key`,`value`,`expiration` timestamp) and `cache_locks` (`key`,`owner`,`expiration`) on both (`go:src/cache/database.go` `Put`, `AcquireLock`; `rust:crate/laravel-rust/src/cache/database.rs` `value_expiration`, `lock_expiration`, `get`).
+- Flexible metadata key `laravel:flexible:created:<key>` (Unix ms) on both (`go:src/cache/cache.go` `flexibleCreated`; `rust:crate/laravel-rust-cache/src/cache/repository.rs` `flexible_created_key`).
 - Typed values: Go `time.Time` encodes RFC 3339; Rust `Timestamp` serde format; Go struct fields without `json` tags encode as `PascalCase`. Same key with a different shape is a cache miss in Go (`ok=false` or error) and a decode error in Rust. `cache::get` of a `None` vs Go zero value: Go returns `(zero, false, nil)` on miss.
 
 ---
@@ -2782,16 +2970,18 @@ pub struct ProcessPodcast { pub podcast: Podcast }
 impl ProcessPodcast {
     async fn handle(self) -> laravel::Result<()> { Ok(()) }
 }   // discovered automatically
-let id = ProcessPodcast { podcast }.dispatch().await?;
+let id = ProcessPodcast { podcast }.dispatch().await?; // Option: None when a unique job is skipped
 ProcessPodcast { podcast }.dispatch().on_connection("redis").on_queue("podcasts").delay(10.minutes()).await?;
 ```
 
 | Go | Rust |
 |---|---|
-| `queue.Dispatch(ctx, job) (queue.JobID, error)` | `job.dispatch().await? -> JobId` |
+| `queue.Dispatch(ctx, job) (queue.JobID, error)`, `""` when a unique job is skipped | `job.dispatch().await? -> Option<JobId>` |
 | `queue.DelayUntil(t)` | `.delay(timestamp)` |
-| sync: `QUEUE_CONNECTION=sync` | `job.dispatch_sync().await?` |
-| bulk | `queue::bulk(jobs).on_queue(..).await?` |
+| `queue.DispatchSync(ctx, job)` | `job.dispatch_sync().await?` |
+| `queue.Bulk(ctx, jobs...)` | `queue::bulk(jobs).on_queue(..).await?` |
+| `queue.NewChain(..).Catch(cb)`: `cb` has `Catch(ctx, err) error` and is listed in `jobs.All` | `queue::chain(..).catch(cb)`: `#[callback] impl` with `async fn catch(self, error)` |
+| unique: `queue.Options{Unique: true}` or `{UniqueFor: time.Hour}` + `UniqueID() string` | `#[job(unique)]` or `#[job(unique_for = 1.hours())]` + `fn unique_id(&self)` |
 | `queue:"model"` tag; `*M` / `[]M` | plain model field; `Option<M>` / `Vec<M>` |
 | `queue.Options{FailWhenMissingModels: true}` | `#[job(fail_when_missing_models)]` |
 | `queue.Options{RetryFor, MaxErrors, DebounceFor, MaxWait}` | `#[job(retry_for = .., max_errors = .., debounce_for = .., max_wait = ..)]` |
@@ -2800,24 +2990,26 @@ ProcessPodcast { podcast }.dispatch().on_connection("redis").on_queue("podcasts"
 | new field from old jobs: zero value | needs `#[serde(default)]`, rename needs `#[serde(alias = "..")]` |
 | `queue.CreateTables(ctx)` | `laravel::queue::tables!()` |
 
-Evidence: `go:docs/queues.md` L244-470, `rust:docs/queues.md` L319-545.
+Evidence: `go:docs/queues.md` #creating-jobs, `rust:docs/queues.md` #creating-jobs.
 
 ### 10.2 Can a job queued by Go be run by Rust? (payload compatibility)
 
-Envelope, same on both: `{"version":1,"id","job","data","dispatched_at" (Unix seconds),"debounce_id"?,"chain"?,"batch"?,"group"?,"deduplication_id"?,"trace"?,"context"?,"hidden_context"?}`. Rust adds optional `display_name`. Evidence: `go:src/queue/payload.go` L16-36, `go:src/queue/job.go` L142; `rust:crate/laravel-rust-queue-0.1.4/src/queue/payload.rs` L20-56, L139-145 (rejects `version != 1`).
+Envelope, same core fields on both: `{"version":1,"id","job","data","dispatched_at" (Unix seconds),"debounce_id"?,"chain"?,"batch"?,"group"?,"deduplication_id"?,"trace"?,"context"?,"hidden_context"?}`. Rust adds optional `display_name`. Evidence: `go:src/queue/payload.go` `payload`, `go:src/queue/job.go` `payloadVersion`; `rust:crate/laravel-rust-queue/src/queue/payload.rs` `VERSION`, `Payload`, `run` (rejects `version != 1`).
 
-Storage, same on both: `jobs` (`id, queue, payload, attempts, reserved_at, available_at, created_at`), `failed_jobs`, `job_batches`, `job_batch_jobs` (`go:src/queue/migration.go` L33-80, `rust:docs/queues.md` L108-188); Redis keys `queues:{name}`, `:delayed`, `:reserved`, `:payloads`, `:attempts`, `:notify` (`go:src/queue/redisqueue/redisqueue.go` L12-17, L345; `rust:crate/laravel-rust-queue-0.1.4/src/queue/redis.rs` L8-13).
+Inside it, these differ (read): a chain step is `{"job":{..}}` in Go and the job's own fields in Rust, `unique.ttl` is nanoseconds in Go and a struct in Rust, batch callbacks are `{"id","job","data"}` in Go and `{"callback","data"}` in Rust, and what follows a batch is `next` in Go and `continuation` in Rust.
 
-Model fields: both store only the key in place of the model (`go:src/queue/models.go` L58-158; `rust:.../queue/queueable.rs` L354-361).
+Storage, same on both: `jobs` (`id, queue, payload, attempts, reserved_at, available_at, created_at`), `failed_jobs`, `job_batches`, `job_batch_jobs` (`go:src/queue/migration.go` `CreateTables`, `rust:docs/queues.md` #the-jobs-table); Redis keys `queues:{name}`, `:delayed`, `:reserved`, `:payloads`, `:attempts`, `:notify` (`go:src/queue/redisqueue/redisqueue.go` `key`; `rust:crate/laravel-rust-queue/src/queue/redis.rs`).
+
+Model fields: both store only the key in place of the model (`go:src/queue/models.go` `modelField`, `jobModels`; `rust:crate/laravel-rust-queue/src/queue/queueable.rs` `ModelField`, `store`).
 
 What differs, and must be pinned for a job to cross:
-1. `job` name. Go default `app/jobs.ProcessPodcast` (`go:src/queue/job.go` L229-230, L356-360); Rust default module path `app::jobs::ProcessPodcast` (`rust:docs/queues.md` L417-428). Give every job the same explicit name: Go `JobName()`, Rust `#[job(name = "..")]`.
+1. `job` name. Go default `app/jobs.ProcessPodcast` (`go:src/queue/job.go` `define`, `defaultName`); Rust default module path `app::jobs::ProcessPodcast` (`rust:docs/queues.md` #job-names). Give every job the same explicit name: Go `JobName()`, Rust `#[job(name = "..")]`.
 2. `data` field names. Go default is the Go field name (`PodcastID`), Rust serde default is `podcast_id`. Add `json:"podcast_id"` tags in Go or `#[serde(rename = "PodcastID")]` in Rust.
 3. Value encodings inside `data`: Go `time.Time` vs Rust `Timestamp`, Go `time.Duration` (int nanoseconds) vs Rust spans, nil slices (`encoding/json/v2` writes `[]`).
-4. `context` / `hidden_context`: produced by different log-context systems; an unknown shape fails the job in Go ("the context of the job .. couldn't be read", `go:src/queue/payload.go` restore).
+4. `context` / `hidden_context`: same keys, written by each framework's log context; an unknown shape fails the job in Go ("the context of the job .. couldn't be read", `go:src/queue/payload.go` restore).
 5. Framework jobs never cross (section 7.4). Queued listeners never cross by default (section 11).
 
-Answer: yes for plain user jobs whose name and fields are pinned identically and whose payload has no `context`; otherwise drain the queue first.
+Answer: yes only for a single user job whose name and fields are pinned identically, also delayed or in a batch without callbacks (run; not with a `context`). Drain everything else, named or not: chains, batches with callbacks, unique jobs.
 
 ---
 
@@ -2843,7 +3035,7 @@ pub async fn send_receipt_later(event: Event<OrderPlaced>) -> laravel::Result<()
 OrderPlaced { .. }.dispatch().await?;
 OrderPlaced { .. }.dispatch_background()?;
 ```
-Evidence: `go:docs/events.md` L211-324, `rust:docs/events.md`, `rust:crate/laravel-rust-events-0.1.4/src/event/queued.rs` L30-45.
+Evidence: `go:docs/events.md` #queued-listeners, #queue-options, `rust:docs/events.md`, `rust:crate/laravel-rust-events/src/event/queued.rs` `QueuedListener`, `Event`.
 
 - Listener by interface (Go `func(ctx, e Auditable) error`) has no Rust equivalent shown; listen per event type.
 - Queued listener data: Go stores the job you build from the event; Rust stores the event (must be `Queueable`) under the listener's path or `name = ".."`. `ShouldQueue()` -> `fn should_queue(event: &E) -> bool`.
@@ -2854,17 +3046,17 @@ Evidence: `go:docs/events.md` L211-324, `rust:docs/events.md`, `rust:crate/larav
 | Go | Rust |
 |---|---|
 | `func Schedule(ctx, s *schedule.Schedule)` | `#[schedule::tasks] fn schedule(schedule: &mut Schedule, config: &Config)` |
-| `s.Call("name", fn).Daily()` (name required) | `schedule.call(fn).daily()` (name from fn) |
+| `s.Call("name", fn).Daily()` (name required) | `schedule.call(fn).daily()` (name optional) |
 | `s.Command("emails:send --force").DailyAt("08:00")` | `schedule.command("emails:send --force").daily_at("08:00")` |
 | `s.Command("backup:run --disk", arg)` | `.command("backup:run --disk").args([arg])` |
 | `s.Exec("node", "scripts/report.js")` | `schedule.exec("node").args(["scripts/report.js"])` |
 | `s.Shell("..")`, `s.Job(job).OnQueue(..)` | `schedule.shell(..)`, `schedule.job(job).on_queue(..)` |
 | `.WeeklyOn(time.Monday, "08:00")` | `.weekly_on(Weekday::Monday, "08:00")` |
 | `.Skip(func(ctx) (bool, error))` | `.skip(async \|\| bool)`, `.when(async \|\| ..)` |
-| `.WithoutOverlapping()`, `.OnOneRunner()`, `s.UseCache(cache.Named(ctx, "database"))` | `.without_overlapping()`, `.on_one_runner()` (Go name), `schedule.use_cache("database")` |
+| `.WithoutOverlapping()`, `.OnOneRunner()`, `s.UseCache(cache.Use("database"))` | `.without_overlapping()`, `.on_one_runner()` (on a `call`, both need `.name("..")`, else the schedule is refused), `schedule.use_cache("database")` |
 | `.Before(fn)`, `.OnSuccess(func(ctx, schedule.Result) error)` | hooks (see docs) |
 
-All times in UTC on both. Interrupt key `laravel:schedule-interrupt` on both. Overlap lock `framework/schedule-<sha256>` on both, but hashed from different fields (`go:src/schedule/task.go` L326-342 vs `rust:crate/laravel-rust-schedule-0.1.4/src/schedule/task.rs` L555-571), so a lock held by a Go run does not block the Rust run during the switch.
+All times in UTC on both. Interrupt key `laravel:schedule-interrupt` on both. Overlap lock `framework/schedule-<sha256>` on both, but hashed from different fields (`go:src/schedule/task.go` `lockName` vs `rust:crate/laravel-rust-schedule/src/schedule/task.rs` `mutex_name`), so a lock held by a Go run does not block the Rust run during the switch.
 
 ## 13. Concurrency and tasks
 
@@ -2897,7 +3089,7 @@ func (e OrderShipped) BroadcastOn() []broadcast.Channel {
 	return []broadcast.Channel{broadcast.Private(fmt.Sprintf("orders.%d", e.OrderID))}
 }
 // optional: BroadcastWith() any, BroadcastAs() string, BroadcastWhen() bool
-func Channels(channel *routing.Channels) { channel.Private("orders.{order}", order) }
+func Channels(channel *routing.Channels) { channel.Private("orders.{order}", order) } // func order(r *web.Request, user *models.User) (bool, error)
 ```
 Rust:
 ```rust
@@ -2908,7 +3100,7 @@ pub struct OrderShipped { pub order_id: i64, pub tracking_number: String, #[even
 pub fn routes(channel: &mut Channels) { channel.private("orders.{order}", order); }
 async fn order(order: Order, user: Authenticated<User>) -> bool { order.user_id == user.id }
 ```
-Evidence: `go:docs/broadcasting.md` L166-207, `rust:docs/broadcasting.md` L117-194.
+Evidence: `go:docs/broadcasting.md` #custom-broadcasts, #authorizing-subscriptions, `rust:docs/broadcasting.md` #channels, #the-payload.
 
 - Both: default event name = type name (`OrderShipped`), channel auth at `POST /broadcasting/auth`, Pusher protocol, same Echo frontend code (`useEcho`), same `REVERB_*` env. Rust needs Cargo features `reverb` (and `redis`/`sqs` for those drivers).
 - Payload keys: Go untagged fields broadcast as `OrderID`; Rust as `order_id` (rename with `#[event(rename = "..")]`). The frontend reads these keys, so pin them.
@@ -2927,7 +3119,7 @@ Evidence: `go:docs/broadcasting.md` L166-207, `rust:docs/broadcasting.md` L117-1
 | `workflow.CreateTables(ctx)` | `laravel::workflow::tables!()` |
 | `app.WorkflowStore("dynamodb", ..)` | store trait (see docs) |
 
-Tables identical (`workflow_runs`, `workflow_steps`, `workflow_waits`, `workflow_resumes`, `workflow_attributes`, same columns and indexes) and step kinds `step`/`sleep`/`wait` identical (`go:src/workflow/migration.go` L15-91, `go:src/workflow/store.go` L273-277; `rust:docs/workflows.md` migration, `rust:crate/laravel-rust-workflow-0.1.4/src/workflow/store.rs` L287-301). Default workflow name differs (`app/workflows.Checkout` vs module path; `go:docs/workflows.md` L241, `rust:docs/workflows.md` L213), and the advance job name differs (section 7.4). Resuming a Go run from Rust is not verified; finish or cancel runs before the switch unless you test it.
+Tables identical (`workflow_runs`, `workflow_steps`, `workflow_waits`, `workflow_resumes`, `workflow_attributes`, same columns and indexes) and step kinds `step`/`sleep`/`wait` identical (`go:src/workflow/migration.go` `CreateTables`, `go:src/workflow/store.go` `KindStep`, `KindSleep`; `rust:docs/workflows.md` migration, `rust:crate/laravel-rust-workflow/src/workflow/store.rs` `from_name`). Default workflow name differs (`app/workflows.Checkout` vs module path; `go:docs/workflows.md` #defining-workflows, `rust:docs/workflows.md` #defining-workflows), and the advance job name differs (section 7.4). Resuming a Go run from Rust is not verified; finish or cancel runs before the switch unless you test it. `workflow:recover` picks up runs that stalled for 15 minutes, so don't leave the source's scheduler running next to the target.
 
 ## 16. Feature flags
 
@@ -2949,12 +3141,32 @@ if user.features().active(features::new_api).await? { .. }
 let color = user.features().value(features::purchase_button).await?;   // Option<T>
 impl HasFeatures for Team { fn feature_key(&self) -> ScopeKey { ScopeKey::new("Team", self.id) } }
 ```
-Evidence: `go:docs/feature-flags.md` L93-201, `rust:docs/feature-flags.md`.
+Evidence: `go:docs/feature-flags.md` #defining-features, #listing-your-features, `rust:docs/feature-flags.md`.
 
 - Stored names: Go stores the `Define` string; Rust the fn name or `#[flag(name = "..")]`. Keep names identical.
-- Table `features` (`id, name, scope, value, timestamps`, unique `name+scope`) both; scope keys `Kind|id` (`go:src/feature/feature.go` L49-51; `rust:crate/laravel-rust-feature-0.1.4/src/feature/mod.rs` L587-588), global `__laravel_global` (`feature.go` L66-67; `mod.rs` L548), guest `__laravel_null` (`feature.go` L72). Rust's default model scope uses the short type name (`mod.rs` L552).
+- Table `features` (`id, name, scope, value, timestamps`, unique `name+scope`) both; scope keys `Kind|id` (`go:src/feature/feature.go` `KeyOf`; `rust:crate/laravel-rust-feature/src/feature/mod.rs` `new`), global `__laravel_global` (`feature.go` `FeatureScope`; `mod.rs` `feature_key`), guest `__laravel_null` (`feature.go` `guestKey`). Rust's default model scope uses the short type name (`mod.rs` `feature_key`).
 - Rust flag fns are sync or async and take only the scope (plus injected args); Go takes `ctx`.
 - Rich values: Go string type `ButtonColor` with `""` for "none"; Rust `Option<enum>` with `#[serde(rename_all = "kebab-case")]`. Stored JSON must match to share values.
+
+---
+
+## 17. AI SDK
+
+Same providers, tiers and env (`AI_PROVIDER`, `ANTHROPIC_API_KEY`, ..). Go `ai.Prompt("..").Instructions("..").Run(r)`, `ai.Agent("name")` values; Rust `ai::prompt("..").await?`, `ai::agent("instructions")`, `#[ai::agent(..)]`, with the `ai` Cargo feature (the version is 0.7; the `version = "1"` in rust:docs/ai.md doesn't exist).
+
+**Stored conversations don't cross.** Go `ai.CreateTables` and Rust `laravel::ai::tables!()` make tables with the same two names and different columns (9.2 in section C), and neither side can set another name. With the same migration name, `migrate:status` shows nothing pending and the first stored conversation fails, so give the target's migration a new name. The user decides, on a copy first: rename the old tables and start with empty ones, so the history stays readable with your own queries, or also convert the rows after the new migration has run. Never drop them.
+
+A renamed table keeps its index names, and on SQLite and PostgreSQL the target's migration then fails on `agent_conversations_updated_at_index`. Rename that one too, with the source stopped (run in both directions on both databases):
+```sql
+alter table agent_conversations rename to old_agent_conversations;
+alter table agent_conversation_messages rename to old_agent_conversation_messages;
+-- PostgreSQL
+alter index agent_conversations_updated_at_index rename to old_agent_conversations_updated_at_index;
+-- SQLite
+drop index agent_conversations_updated_at_index;
+create index old_agent_conversations_updated_at_index on old_agent_conversations (updated_at);
+```
+To switch back, undo it: the target's tables get another name, the old ones get theirs back.
 
 ---
 
@@ -2971,7 +3183,8 @@ Evidence: `go:docs/feature-flags.md` L93-201, `rust:docs/feature-flags.md`.
 | `r.User[models.User]()` | `user: Authenticated<User>` |
 | `auth.User[models.User](ctx)` | `auth.user().await?` |
 | `auth.Via(guardFn)` | `Authenticate::via::<G>()` with `impl RequestGuard for G` |
-| `auth.Found(&u, err)` | `User::first_where(..).await` (returns `Option`) |
+| `auth.Via(guardFn).Optional()` | `Authenticate::via::<G>().optional()` |
+| `auth.CreateToken(r, &u, "ci", ..)` | `PersonalAccessToken::create(&u, "ci").await?` |
 | `auth.WithUser(ctx, &u)` | (none; use `u.can(..)`) |
 | `auth.Authorize(r, policies.UpdatePost(&p))` | `user.authorize(PostPolicy::update, &p).await?` |
 | `auth.Can(r, ability)` | `user.can(Policy::m, &x).await?` |
@@ -2993,8 +3206,8 @@ Evidence: `go:docs/feature-flags.md` L93-201, `rust:docs/feature-flags.md`.
 | `storage.Use("s3")` | `storage::disk("s3")?` |
 | `cache.Get[T](r, k)` -> `(v, ok, err)` | `cache::get::<T>(k).await?` -> `Option<T>` |
 | `cache.Remember(r, k, ttl, fn)` | `cache::remember(k, ttl, async \|\| ..).await?` |
-| `cache.Named(r, "db")` | `cache::store("db")?` |
-| `cache.Lock(r, n, ttl)` | `cache::lock(n, ttl)?` |
+| `cache.Use("db")` | `cache::store("db")?` |
+| `cache.Lock(n, ttl)` | `cache::lock(n, ttl)?` |
 | `queue.Dispatch(r, job)` | `job.dispatch().await?` |
 | `func (J) JobName() string` | `#[job(name = "..")]` |
 | `queue:"model"` | plain model field |
@@ -3015,58 +3228,60 @@ Evidence: `go:docs/feature-flags.md` L93-201, `rust:docs/feature-flags.md`.
 
 | item | Go->Rust | Rust->Go | evidence |
 |---|---|---|---|
-| `APP_KEY` / `APP_PREVIOUS_KEYS` / `APP_CIPHER` parsing (`base64:` prefix) | same | same | go:src/crypt/crypt.go L179-194, go:src/config/config.go L290-291; rust:crate/laravel-rust-core-0.1.4/src/crypt/mod.rs L141-160, .../config/app.rs L37-40 |
-| `crypt` payload bytes (CBC + GCM) | decrypts | decrypts | go:src/crypt/crypt.go L334-458; rust:.../crypt/mod.rs L327-464 |
-| Encrypted string columns | readable | readable | go:src/crypt/encrypted.go; rust:crate/laravel-rust-database-0.1.4/src/crypt/encrypted.rs |
+| `APP_KEY` / `APP_PREVIOUS_KEYS` / `APP_CIPHER` parsing (`base64:` prefix) | same | same | go:src/crypt/crypt.go `parseKey`, go:src/config/config.go `FromEnv`; rust:crate/laravel-rust-core/src/crypt/mod.rs `parse_key`, `iv_size`, .../config/app.rs `App` |
+| `crypt` payload bytes (CBC + GCM) | decrypts | decrypts | go:src/crypt/crypt.go `payload`, `encrypt`; rust:crate/laravel-rust-core/src/crypt/mod.rs `encrypt_bytes`, `decrypt_bytes` |
+| Encrypted string columns | readable | readable | go:src/crypt/encrypted.go; rust:crate/laravel-rust-database/src/crypt/encrypted.rs |
 | Encrypted JSON columns | readable only if field names/time formats match | same | same files |
-| Encrypted cookie values (`hmac_sha1(name+"v2")|` prefix) | decrypt | decrypt | go:src/cookie/cookie.go L68-98; rust:crate/laravel-rust-http-0.1.4/src/cookie/mod.rs L194-215 |
-| Session (cookie or `sessions` table) | NOT readable: everyone logged out | NOT readable | go:src/session/session.go L59-67, go:src/middleware/session.go L126-130; rust:.../session/middleware.rs L51-57, L268-287 |
-| User key inside session | `_auth.web.id` string vs `_auth.web` `{id: i64}` | mismatch | go:src/session/session.go L56; rust:.../auth/mod.rs L609 |
-| `remember_web` cookie | NOT accepted (id string vs number) | NOT accepted | go:src/auth/guard.go L148-153; rust:.../auth/guard.rs L216-230, L344-349 |
-| Password-change fingerprint | same algorithm | same | go:src/auth/guard.go L465-495; rust:.../auth/guard.rs L836-842 |
-| `users.password` bcrypt hashes | valid, no rehash at same rounds | valid | go:src/hash/hash.go L151-205; rust:crate/laravel-rust-core-0.1.4/src/hash/mod.rs L58-162 |
-| `users.remember_token` column | readable; tokens only used via cookie (lost) | same | go:src/auth/guard.go L232-238; rust:.../auth/guard.rs L667-673 |
-| Self-made API token hashes (SHA-256 hex) | same | same | go:docs/authentication.md L625-651; rust:docs/authentication.md L479-505 |
-| Password reset tokens in cache | NOT valid (`signature` vs `hash`) | NOT valid | go:src/auth/passwords.go L23-27; rust:crate/laravel-rust-0.1.4/src/auth/passwords.rs L93-100 |
-| Email verification links | valid if route path matches (not tested) | same | go:src/auth/verification.go L34, L167; rust:.../auth/verification.rs L152-157, L230; go:src/urls/signed.go L130, L203; rust:.../routing/signed.rs L132-140 |
-| Social provider column values | same strings | same | go:src/auth/social/social.go L56; rust:.../auth/social/mod.rs L84-92 |
-| Cache key prefix | same rule; set `CACHE_PREFIX` | same | go:src/config/config.go L316; rust:.../config/cache.rs L78-81 |
-| Cache tables `cache`, `cache_locks` | same | same | go:src/cache/database.go L13-19; rust:crate/laravel-rust-0.1.4/src/cache/database.rs L93-170 |
-| Cache values (JSON) | readable if shapes match | same | go:src/cache/cache.go L514-538; rust:crate/laravel-rust-cache-0.1.4/src/cache/repository.rs L689-711 |
-| Flexible-cache created key | same | same | go:src/cache/cache.go L466; rust:.../repository.rs L896 |
-| Queue tables / Redis key layout | same | same | go:src/queue/migration.go L33-80, go:src/queue/redisqueue/redisqueue.go L12-17; rust:docs/queues.md L108-188, rust:crate/laravel-rust-queue-0.1.4/src/queue/redis.rs L8-13 |
-| Job envelope (version 1) | same keys | same | go:src/queue/payload.go L16-36; rust:.../queue/payload.rs L20-56 |
-| User job names | different defaults; pin with `JobName`/`#[job(name)]` | same | go:src/queue/job.go L229, L356-360; rust:docs/queues.md L417-428 |
-| User job `data` field names | `PodcastID` vs `podcast_id` by default | same | go:docs/queues.md L385-402; rust:docs/queues.md L430-438 |
-| Framework jobs (mail, SMS, broadcast, notification, workflow advance) | NOT runnable (name `.v1` suffix etc.) | NOT runnable | go:src/mailers.go L68, go:src/texts.go L30, go:src/broadcasting.go L75, go:src/workflow/advance.go L370; rust names via grep (section 7.4) |
-| Queued listeners | NOT runnable | NOT runnable | go:docs/events.md L211-277; rust:crate/laravel-rust-events-0.1.4/src/event/queued.rs L30-45 |
-| Failed jobs table rows | readable as rows; retry hits the same name/data issues | same | go:src/queue/migration.go L46-55 |
-| Schedule overlap lock key | different hash: no mutual exclusion during switch | same | go:src/schedule/task.go L326-342; rust:crate/laravel-rust-schedule-0.1.4/src/schedule/task.rs L555-571 |
-| Workflow tables and step kinds | same | same | go:src/workflow/migration.go L15-91, store.go L273-277; rust:.../workflow/store.rs L287-301 |
-| Workflow run `workflow` name | different defaults; pin | same | go:docs/workflows.md L241; rust:docs/workflows.md L213 |
-| `features` table and scope keys | same | same | go:src/feature/feature.go L49-72; rust:crate/laravel-rust-feature-0.1.4/src/feature/mod.rs L548-588 |
-| Broadcast channel names, auth endpoint, default event name | same | same | go:docs/broadcasting.md L200-207; rust:docs/broadcasting.md L130-194 |
-| Broadcast payload keys | match only with tags/renames | same | go:docs/broadcasting.md (json tags); rust:docs/broadcasting.md L144 |
-| Disk roots `storage/app/private`, `storage/app/public` | same | same | go:docs/filesystem.md L37-38; rust:docs/filesystem.md L36-37 |
+| Encrypted cookie values (`hmac_sha1(name+"v2")|` prefix) | decrypt | decrypt | go:src/cookie/cookie.go `Encrypt`, `Decrypt`; rust:crate/laravel-rust-http/src/cookie/mod.rs `encrypt_value`, `decrypt_value` |
+| Session (cookie or `sessions` table) | NOT readable: everyone logged out | NOT readable | go:src/session/session.go `payload`, go:src/middleware/session.go `cookiePayload`; rust:crate/laravel-rust-http/src/session/middleware.rs `CookiePayload`, `decode`, `encode` |
+| User key inside session | `_auth.web.id` string vs `_auth.web` `{id: i64}` | mismatch | go:src/session/session.go `UserIDKey`; rust:crate/laravel-rust-http/src/auth/guard.rs `Stored` |
+| `remember_web` cookie | NOT accepted (id string vs number) | NOT accepted | go:src/auth/guard.go `remembered`; rust:crate/laravel-rust-http/src/auth/guard.rs `Stored`, `Remembered`, `create` |
+| Password-change fingerprint | same algorithm | same | go:src/auth/guard.go `fingerprint`, `fingerprintMatches`; rust:crate/laravel-rust-http/src/auth/guard.rs `fingerprint`, `fingerprint_matches` |
+| `users.password` bcrypt hashes | valid, no rehash at same rounds | valid | go:src/hash/hash.go `Make`, `NeedsRehash`; rust:crate/laravel-rust-core/src/hash/mod.rs `make`, `check` |
+| `users.remember_token` column | readable; tokens only used via cookie (lost) | same | go:src/auth/guard.go `rememberedBy`; rust:crate/laravel-rust-http/src/auth/guard.rs `load` |
+| Built-in API tokens, scopes, expiry | valid (run) | valid (run) | go:src/auth/tokens.go; rust:docs/api-authentication.md |
+| `users.two_factor` | NOT readable, 500 at login; convert | same | section 0.1; go:docs/two-factor-authentication.md; rust:docs/two-factor-authentication.md |
+| Rate limiter entries | NOT readable, 500; own `CACHE_PREFIX` | same | run |
+| Self-made API token hashes (SHA-256 hex) | same | same | go:docs/authentication.md #stateless-authentication; rust:docs/authentication.md #request-guards |
+| Password reset tokens in cache | NOT valid (`signature` vs `hash`) | NOT valid | go:src/auth/passwords.go `resetEntry`; rust:crate/laravel-rust/src/auth/passwords.rs `Entry` |
+| Email verification links | valid if route path matches (run) | same | go:src/auth/verification.go `VerificationLink`, `emailHash`; rust:crate/laravel-rust-http/src/auth/verification.rs `verify_of`; go:src/urls/signed.go `sign`, `mac`; rust:crate/laravel-rust-http/src/routing/signed.rs `sign_path` |
+| Social provider column values | same strings | same | go:src/auth/social/social.go `Google`; rust:crate/laravel-rust/src/auth/social/mod.rs `GOOGLE` |
+| Cache key prefix | same rule; give the target another `CACHE_PREFIX` | same | go:src/config/config.go `FromEnv`; rust:crate/laravel-rust-core/src/config/cache.rs `from_env` |
+| Cache tables `cache`, `cache_locks` | same | same | go:src/cache/database.go `DatabaseStore`; rust:crate/laravel-rust/src/cache/database.rs `value_expiration`, `lock_expiration` |
+| Cache values (JSON) | readable if shapes match | same | go:src/cache/cache.go `checkDecodes`, `decodeError`; rust:crate/laravel-rust-cache/src/cache/repository.rs `decode` |
+| Flexible-cache created key | same | same | go:src/cache/cache.go `flexibleCreated`; rust:crate/laravel-rust-cache/src/cache/repository.rs `flexible_created_key` |
+| Queue tables / Redis key layout | same | same | go:src/queue/migration.go `CreateTables`, go:src/queue/redisqueue/redisqueue.go; rust:docs/queues.md #the-jobs-table, rust:crate/laravel-rust-queue/src/queue/redis.rs |
+| Job envelope (version 1) | same core fields; chains, callbacks and `unique` differ (10.2) | same | go:src/queue/payload.go `payload`; rust:crate/laravel-rust-queue/src/queue/payload.rs `VERSION`, `Payload` |
+| User job names | different defaults; pin with `JobName`/`#[job(name)]` | same | go:src/queue/job.go `define`, `defaultName`; rust:docs/queues.md #job-names |
+| User job `data` field names | `PodcastID` vs `podcast_id` by default | same | go:docs/queues.md #job-names; rust:docs/queues.md #job-names |
+| Framework jobs (mail, SMS, broadcast, notification, workflow advance) | NOT runnable (name `.v1` suffix etc.) | NOT runnable | go:src/mailers.go `JobName`, go:src/texts.go `JobName`, go:src/broadcasting.go `JobName`, go:src/workflow/advance.go `JobName`; rust names via grep (section 7.4) |
+| Queued listeners | NOT runnable | NOT runnable | go:docs/events.md #queued-listeners, #queue-options; rust:crate/laravel-rust-events/src/event/queued.rs `QueuedListener`, `Event` |
+| Failed jobs table rows | readable as rows; retry hits the same name/data issues | same | go:src/queue/migration.go `CreateTables` |
+| Schedule overlap lock key | different hash: no mutual exclusion during switch | same | go:src/schedule/task.go `lockName`; rust:crate/laravel-rust-schedule/src/schedule/task.rs `mutex_name` |
+| Workflow tables and step kinds | same | same | go:src/workflow/migration.go `CreateTables`, store.go `KindStep`, `KindSleep`; rust:crate/laravel-rust-workflow/src/workflow/store.rs `from_name` |
+| Workflow run `workflow` name | different defaults; pin | same | go:docs/workflows.md #defining-workflows; rust:docs/workflows.md #defining-workflows |
+| `features` table and scope keys | same | same | go:src/feature/feature.go `KeyOf`, `Global`; rust:crate/laravel-rust-feature/src/feature/mod.rs `short_type_name`, `__ApplicationWide` |
+| Broadcast channel names, auth endpoint, default event name | same | same | go:docs/broadcasting.md #custom-broadcasts, #authorizing-subscriptions; rust:docs/broadcasting.md #channels, #the-payload |
+| Broadcast payload keys | match only with tags/renames | same | go:docs/broadcasting.md (json tags); rust:docs/broadcasting.md #the-payload |
+| Disk roots `storage/app/private`, `storage/app/public` | same | same | go:docs/filesystem.md #configuration; rust:docs/filesystem.md #configuration |
 
 ## NOT FOUND lists
 
 NOT FOUND in Rust (present in Go):
 - `auth.WithUser(ctx, &user)` (log a user into a job/listener context).
-- `auth.Allows(&user, ability)` / `auth.AuthorizeFor` as free functions (use `user.can` / `.authorize` on an `Authorizable` value).
+- `auth.Allows(ctx, &user, ability)` / `auth.AuthorizeFor` as free functions (use `user.can` / `.authorize` on an `Authorizable` value).
 - `auth.ModelUsers[U]` embedding to override single queries (Rust: implement the provider).
-- `auth.CheckPassword(r, pw)` as a free function (Rust: `current_password` rule).
 - Listener on an interface type (`laravel.Listen(func(ctx, e Auditable) error)`).
 - `task.Both`, `task.Each`, `task.NewGroup` as named helpers (use `try_join!`, `map`, `spawn`).
-- `mail.AttachURL`; `sms.Normalize` free function.
+- `sms.Normalize` free function.
 - Go-style `laravel.slack.action` framework job name.
 
 NOT FOUND in Go (present in Rust):
+- `AWS_PREFIX` / a path prefix on the `s3` disk.
 - `PasswordHash`, `RememberToken`, `Password` newtypes (compile-time redaction).
 - Policy `before` hook; `Access` value type; `Option<&User>` guest param (Go uses `GuestAbility`).
 - `#[validate(authorize(..))]` attribute on inputs.
-- `#[derive(MustVerifyEmail)]`, `has_verified_email()`.
-- `request.authenticated()` (bool without type).
+- `#[derive(MustVerifyEmail)]` (Go: write the two methods).
 - `cache::decrement` (Go uses a negative `Increment`).
 - `task::spawn_blocking`; `mail::to(..).send_background(..)`; `event.dispatch_background()`.
 - `#[event(broadcast(..))]` declarative channels and `#[event(rename/skip)]`.
@@ -3086,25 +3301,25 @@ The two doc trees are near-identical in structure: same `docs/documentation.md` 
 
 ### 1.1 Protocol version and frontend packages
 
-Both target Inertia **v3**: both `inertia.md` link `https://inertiajs.com/docs/v3`; both skeleton `package.json` pin `@inertiajs/react ^3.8.0` and `@inertiajs/vite ^3.8.0`, React 19, Tailwind 4, `laravel-vite-plugin ^3.2.0`, Vite+ (`vp dev`/`vp build`, `vite-plus 1.8.0`).
-Evidence: `go:app/package.json`, `rust:appP/package.json`, `go:docs/inertia.md` L83, `rust:docs/inertia.md` (Introduction NOTE).
+Both target Inertia **v3**: both `inertia.md` link `https://inertiajs.com/docs/v3`; the skeletons' `package.json` pin `@inertiajs/react` and `@inertiajs/vite` `^3.8.0` (Go) and `^3.11.0` (Rust), React 19, Tailwind 4, `laravel-vite-plugin ^3.2.0`, Vite+ (`vp dev`/`vp build`, `vite-plus 1.8.0`).
+Evidence: `go:app/package.json`, `rust:appP/package.json`, `go:docs/inertia.md` #introduction, `rust:docs/inertia.md` (Introduction NOTE).
 
 Wire headers are the same set on both sides: `X-Inertia`, `X-Inertia-Version`, `X-Inertia-Location`, `X-Inertia-Redirect`, `X-Inertia-Partial-Component`, `X-Inertia-Partial-Data`, `X-Inertia-Partial-Except`, `X-Inertia-Reset`, `X-Inertia-Error-Bag`, `X-Inertia-Infinite-Scroll-Merge-Intent`, `X-Inertia-Except-Once-Props` (+ `Purpose` in Rust). Both add `Vary: X-Inertia` and convert 302->303 after PUT/PATCH/DELETE.
-Evidence: `go:src/inertia/*.go` (grep `X-Inertia`), `rust:crate/inertia-laravel-rust-0.1.1/src/header.rs`, `.../protocol.rs`.
+Evidence: `go:src/inertia/*.go` (grep `X-Inertia`), `rust:crate/inertia-laravel-rust/src/header.rs`, `.../protocol.rs`.
 
 ### 1.2 Page object JSON
 
-| Key | Go (`go:src/inertia/page.go` L36-49, `resolve.go` L33-44) | Rust (`rust:crate/inertia-laravel-rust-0.1.1/src/page.rs` L15-78, camelCase serde) |
+| Key | Go (`go:src/inertia/page.go` `page`, `resolve.go` `metadata`) | Rust (`rust:crate/inertia-laravel-rust/src/page.rs` `Page`, `Metadata`, camelCase serde) |
 |---|---|---|
 | `component`, `props`, `url`, `version` | always | always |
 | `flash` | `omitempty` | skipped if empty map |
 | `encryptHistory`, `clearHistory`, `preserveFragment`, `preserveBigIntegers` | `omitzero` bools | skipped if false |
 | `sharedProps`, `mergeProps`, `prependProps`, `deepMergeProps`, `matchPropsOn`, `deferredProps` (group->names), `rescuedProps`, `onceProps` (`{prop, expiresAt}`), `scrollProps` (`pageName, previousPage, nextPage, currentPage, reset`), `liveProps` (`listeners`, `throttle`) | inline `metadata` | flattened `Metadata` |
 
-- `errors` prop: always shared (`Always`), Go `go:src/inertia/inertia.go` L160 `Props{"errors": Always(validationErrors(r, m.AllErrors))}`; Rust `rust:crate/inertia-laravel-rust-0.1.1/src/response.rs` L213-216 (`props::always(... config.all_errors)`). Default shape: field -> first message string; `AllErrors`/`all_errors(true)` -> field -> list.
-- `head` prop: both send the page's head tags as a prop named `head` for Inertia's `serverHead: true`. Go hard-codes `const headProp = "head"` and errors if a page/shared prop is named `head` or `head.*` (`go:src/inertia/inertia.go` L256-266). Rust default `inertia_prop: "head"`, renameable via `head.inertia_prop("_head")` (`rust:crate/laravel-rust-http-0.1.4/src/head/config.rs` L19-72), guarded by `guard_head_prop` (`.../src/inertia/mod.rs` L787-801). Partial reloads omit `head` on both (`go:docs/head.md` L86, `rust:docs/head.md` L73).
-- Error page props: `error: {status, message}` + shared props (Go `inertia.go` L239; Rust `rust:docs/inertia.md` "Error pages").
-- Initial HTML body: identical markup on both, `<script data-page="{id}" type="application/json">{json}</script><div id="{id}"></div>` (`go:src/inertia/page.go` L269, `rust:crate/inertia-laravel-rust-0.1.1/src/response.rs` L305).
+- `errors` prop: always shared (`Always`), Go `go:src/inertia/inertia.go` `shared` `Props{"errors": Always(validationErrors(r, m.AllErrors))}`; Rust `rust:crate/inertia-laravel-rust/src/response.rs` `into_page` (`props::always(... config.all_errors)`). Default shape: field -> first message string; `AllErrors`/`all_errors(true)` -> field -> list.
+- `head` prop: both send the page's head tags as a prop named `head` for Inertia's `serverHead: true`. Go hard-codes `const headProp = "head"` and errors if a page/shared prop is named `head` or `head.*` (`go:src/inertia/inertia.go` `headProp`, `isHeadProp`). Rust default `inertia_prop: "head"`, renameable via `head.inertia_prop("_head")` (`rust:crate/laravel-rust-http/src/head/config.rs` `default`, `defaults`), guarded by `guard_head_prop` (`.../src/inertia/mod.rs` `guard_head_prop`). Partial reloads omit `head` on both (`go:docs/head.md` #in-inertia-pages, `rust:docs/head.md` #in-inertia-pages).
+- Error page props: `error: {status, message}` + shared props (Go `inertia.go` `errorPage`; Rust `rust:docs/inertia.md` "Error pages").
+- Initial HTML body: identical markup on both, `<script data-page="{id}" type="application/json">{json}</script><div id="{id}"></div>` (`go:src/inertia/page.go` `rootView`, `rust:crate/inertia-laravel-rust/src/response.rs` `document`).
 
 ### 1.3 Rendering
 
@@ -3131,16 +3346,16 @@ pub async fn show(post: Post) -> Page {
 
 Prop helpers:
 
-| Go (`go:docs/inertia.md` "Lazy and other props") | Rust (`rust:docs/inertia.md`, `rust:crate/inertia-laravel-rust-0.1.1/src/props/mod.rs`) |
+| Go (`go:docs/inertia.md` "Lazy and other props") | Rust (`rust:docs/inertia.md`, `rust:crate/inertia-laravel-rust/src/props/mod.rs`) |
 |---|---|
 | `inertia.Defer(fn, "group").Rescue()` | `inertia::defer(async move \|\| ..).group("g").rescue()` |
 | `inertia.Lazy(fn)` (plain func in Props is lazy too) | `inertia::lazy(async \|\| ..)`, `inertia::try_lazy` |
 | `inertia.Optional(fn)` | `inertia::optional(..)` |
 | `inertia.Always(v)` | `inertia::always(v)` |
-| `inertia.Merge(v).Prepend().MatchOn("id").AppendAt("data")`, `inertia.DeepMerge(v)` | `inertia::merge(v)` + `.prepend()`, `.match_on()`, `.append_at()`, `.prepend_at()` (`props/prop.rs` L195-214), `inertia::deep_merge(v)` |
-| `inertia.Once(v).Until(time.Time)` | `inertia::once(..).until(7.days()).fresh_if(cond)` |
+| `inertia.Merge(v).Prepend().MatchOn("id").AppendAt("data")`, `inertia.DeepMerge(v)` | `inertia::merge(v)` + `.prepend()`, `.match_on()`, `.append_at()`, `.prepend_at()` (`props/prop.rs` `prepend`, `append_at`), `inertia::deep_merge(v)` |
+| `inertia.Once(v).Until(time.Time).Fresh(cond)` | `inertia::once(..).until(7.days()).fresh_if(cond)` |
 | `inertia.Scroll(fn)` | `inertia::scroll(paginator)`, `inertia::scroll_with(async \|\| ..)` |
-| `inertia.Live(...)`/`LiveOn` | `inertia::live(value, listeners)` |
+| `inertia.Live(value, events...)` | `inertia::live(value, listeners)` |
 | (n/a) | `inertia::null()`, `.when(cond, \|p\| ..)` |
 
 Prop functions: Go `func(context.Context) (T, error)` (a query's `.Get` fits); Rust async closures returning a value or `laravel::Result`.
@@ -3186,13 +3401,13 @@ Root view `resources/views/app.html` (both default):
 | Slot | Go (`html/template`, data is `inertia.Root`) | Rust (MiniJinja) |
 |---|---|---|
 | mount element | `{{.Body}}` | `{{ inertia }}` |
-| head tags (+SSR head) | `{{.Head}}` | `{{ inertia_head }}` (`laravel-rust-http-0.1.4/src/head/mod.rs` L515 `inertia_head(keyed, ssr)`) |
+| head tags (+SSR head) | `{{.Head}}` | `{{ inertia_head }}` (`laravel-rust-http/src/head/mod.rs` `inertia_head` `inertia_head(keyed, ssr)`) |
 | component name | `{{.Component}}` | `{{ page.component }}` |
 | props/url/version | `{{.Props}}`, `{{.URL}}`, `{{.Version}}` | `{{ page }}` object |
 | root-only data | `inertia.ViewData(r, "theme", "dark")` -> `{{.Data.theme}}` | `.with_view_data("theme", "dark")` -> template var |
 | Vite | `{{viteReactRefresh}}` `{{vite "resources/js/app.tsx" (print "resources/js/pages/" .Component ".tsx")}}` | `{{ vite_react_refresh() }}` `{{ vite("resources/js/app.tsx", "resources/js/pages/" ~ page.component ~ ".tsx") }}` |
 
-Evidence: `go:app/resources/views/app.html`, `rust:appP/resources/views/app.html`, `go:docs/inertia.md` L133-175, `rust:docs/inertia.md` L115-150.
+Evidence: `go:app/resources/views/app.html`, `rust:appP/resources/views/app.html`, `go:docs/inertia.md` #the-root-view, `rust:docs/inertia.md` #the-root-view, #using-another-root-view.
 
 ### 1.5 Flash, validation errors, redirects, errors, history, SSR
 
@@ -3202,9 +3417,9 @@ Evidence: `go:app/resources/views/app.html`, `rust:appP/resources/views/app.html
 | Validation -> `errors` | `r.Validate` + `web.Fail(err)`; manual `web.Invalid("name", "msg")` | `Valid<T>` / `request.validate::<T>().await?`; manual `invalid!(name => "msg")` |
 | External redirect | `inertia.Location(url)` (returns `*web.Response`) | `inertia::location(url)` (returns `laravel::Result<HttpResponse>`) |
 | Custom error page | error type with `Respond(r) *web.Response` returning `inertia.Render(...).WithStatus(402)` | `with_errors(...).status::<E>(402).render(\|e, request, status\| request.inertia()?.render(...))` |
-| 419 -> back | `Errors: web.Errors{Respond: finishError}` | `errors.respond(\|response, _e, request\| ...)` |
+| Expired form (403 `token-mismatch`) -> back | `Errors: web.Errors{Respond: finishError}` | `errors.respond(\|response, _e, request\| ...)` |
 | History encryption | `EncryptHistory: true` / `inertia.EncryptHistory(r)` / `inertia.ClearHistory(r)` | `config.encrypt_history(true)` / `.encrypt_history(true)` on render / `inertia::clear_history()?` |
-| SSR | `INERTIA_SSR=true`, `INERTIA_SSR_URL` (default `http://127.0.0.1:13714`, `go:src/config/config.go` L327-328) | `INERTIA_SSR=true` only (`laravel-rust-core-0.1.4/src/config/inertia.rs`); gateway hard-defaults to `http://127.0.0.1:13714` (`inertia-laravel-rust-0.1.1/src/ssr.rs` L76-79) |
+| SSR | `INERTIA_SSR=true`, `INERTIA_SSR_URL` (default `http://127.0.0.1:13714`, `go:src/config/config.go` `FromEnv`) | `INERTIA_SSR=true` only (`laravel-rust-core/src/config/inertia.rs`); gateway hard-defaults to `http://127.0.0.1:13714` (`inertia-laravel-rust/src/ssr.rs` `new`) |
 | SSR build/run | `npm run build:ssr`, `node bootstrap/ssr/app.js` | same |
 
 ### 1.6 Pages directory
@@ -3233,14 +3448,14 @@ app.get("/users/1").await.assert_inertia()
 page.reload_only(&["reviews"]).await; page.reload_except(&["reviews"]).await;
 page.load_deferred_props().await; page.load_deferred_groups(&["sidebar"]).await;
 ```
-Component file existence check: both check `resources/js/pages/<name>.{tsx,jsx,ts,js,vue,svelte}` only when the `pages` dir exists (`go:src/webtest/inertia.go` L61-92; `rust:crate/inertia-laravel-rust-0.1.1/src/testing.rs` L60, `rust:crate/laravel-rust-0.1.4/src/testing/response.rs` L1208-1262).
+Component file existence check: both check `resources/js/pages/<name>.{tsx,jsx,ts,js,vue,svelte}` only when the `pages` dir exists (`go:src/webtest/inertia.go` `pageExtensions`, `AssertInertia`; `rust:crate/inertia-laravel-rust/src/testing.rs` `PAGE_EXTENSIONS`, `rust:crate/laravel-rust/src/testing/response.rs` `assert_inertia`, `has_inertia_page`).
 
 **Asymmetries (Inertia):**
-- **Go only**: `inertia.RenderPage(T)` with `Component() string` method on the props struct (go:docs/inertia.md L230). Rust passes the component name separately even for typed structs.
-- **Go only**: `INERTIA_SSR_URL` env (go:src/config/config.go L328). NOT FOUND in Rust config (rust:crate/laravel-rust-core-0.1.4/src/config/inertia.rs has only `ssr`).
-- **Go only (documented)**: `AllErrors`, `RootID`, `PreserveBigIntegers` / `inertia.PreserveBigIntegers(r)`. Rust has `all_errors`, `root_id`, `preserve_big_integers`, `expose_shared_prop_keys` on `inertia::Config` (rust:crate/inertia-laravel-rust-0.1.1/src/config.rs L96-143) but NOT documented in rust:docs.
-- **Rust only**: `head` prop name configurable (`inertia_prop`); Go fixed `head` (go:src/inertia/inertia.go L256).
-- **Rust only**: `Inertia` extractor (`inertia.flash(..).back()`), `request.inertia()` for error renderers, `inertia::null()`, `.when()`, `try_lazy`, `.fresh_if`.
+- **Go only**: `inertia.RenderPage(T)` with `Component() string` method on the props struct (go:docs/inertia.md #rendering-pages). Rust passes the component name separately even for typed structs.
+- **Go only**: `INERTIA_SSR_URL` env (go:src/config/config.go `FromEnv`). NOT FOUND in Rust config (rust:crate/laravel-rust-core/src/config/inertia.rs has only `ssr`).
+- **Go only (documented)**: `AllErrors`, `RootID`, `PreserveBigIntegers` / `inertia.PreserveBigIntegers(r)`. Rust has `all_errors`, `root_id`, `preserve_big_integers`, `expose_shared_prop_keys` on `inertia::Config` (rust:crate/inertia-laravel-rust/src/config.rs `root_id`, `share`) but NOT documented in rust:docs.
+- **Rust only**: `head` prop name configurable (`inertia_prop`); Go fixed `head` (go:src/inertia/inertia.go `headProp`).
+- **Rust only**: `Inertia` extractor (`inertia.flash(..).back()`), `request.inertia()` for error renderers, `inertia::null()`, `.when()`.
 - **differs**: shared props are a struct field func (`Share`) in Go vs trait method on `HandleInertiaRequests` in Rust; registration `m.Web.Append(inertia.Middleware{...})` vs `web.append(inertia::middleware(HandleInertiaRequests))`.
 - **differs**: prop key casing is verbatim on both, but Rust's idiom produces snake_case (`can_edit`) unless you write `canEdit => can_edit`; Go keys are string literals so camelCase is natural (rust:docs/inertia.md "Props").
 - **differs**: Go nil-pointer prop -> `null`, absent map key -> omitted; Rust `None` -> `null`, false `if` block in `props!` -> omitted.
@@ -3254,11 +3469,11 @@ Component file existence check: both check `resources/js/pages/<name>.{tsx,jsx,t
 
 | | Go | Rust |
 |---|---|---|
-| Engine | Go `html/template` (contextual escaping) (`go:docs/views.md` L21) | MiniJinja / Jinja syntax (`rust:docs/views.md` L22, L287-290) |
+| Engine | Go `html/template` (contextual escaping) (`go:docs/views.md` #introduction) | MiniJinja / Jinja syntax (`rust:docs/views.md` #introduction, #other-template-engines) |
 | Render | `web.View("greeting", "James")`, data read as `.`; no data `nil` | `view("greeting", data! { name => "James" })`; no data `()` |
 | Route-only | `route.View("/about", "about", nil)` | `route.view("/about", "about")` |
 | Layouts | `{{block "content" .}}{{end}}` | `{% extends %}` / `{% block content %}{% endblock %}` |
-| Shipping | views embedded in binary: `//go:embed views` in `resources/resources.go`, passed as `Views: resources.Views` (`go:app/resources/resources.go`, `go:docs/views.md` L335-339) | read from `resources/views` at runtime; deploy the dir with the binary (`rust:docs/views.md` L258-263); packages use `laravel::embed!` |
+| Shipping | views embedded in binary: `//go:embed views` in `resources/resources.go`, passed as `Views: resources.Views` (`go:app/resources/resources.go`, `go:docs/views.md` #reloading-and-deploying-views) | read from `resources/views` at runtime; deploy the dir with the binary (`rust:docs/views.md` #reloading-views); packages use `laravel::embed!` |
 | Package views | `app.Views("inspire", files)` | `app.views().namespace("billing", laravel::embed!("resources/views"))` |
 | Custom helpers | `ViewFuncs` in `bootstrap/app.go` (`go:docs/templates.md` "Functions of your own") | custom filters/functions (`rust:docs/templates.md` "Custom filters and functions"); other engines via `laravel::view::Engine` |
 
@@ -3280,16 +3495,16 @@ head::merge(Head::new().title(&product.name).description(&product.summary));
 // exact title: Head::new().exact_title("...")
 // in views: {{ head() }}
 ```
-Head testing: Go `AssertTitle`, `AssertMeta`, `AssertMetaMissing`, `AssertLink`, `AssertLinkMissing`, `AssertSchema` on the response (`go:src/webtest/head.go`); Rust `.assert_head().title().meta().link().schema().has().missing()` (`rust:docs/head.md` L366-395).
+Head testing: Go `AssertTitle`, `AssertMeta`, `AssertMetaMissing`, `AssertLink`, `AssertLinkMissing`, `AssertSchema` on the response (`go:src/webtest/head.go`); Rust `.assert_head().title().meta().link().schema().has().missing()` (`rust:docs/head.md` #testing-the-head).
 
 **Asymmetries (views/head):**
 - **differs**: template syntax is not portable: Go `{{.Field}}`, `{{range}}`, `{{block}}` vs Jinja `{{ field }}`, `{% for %}`, `{% extends %}`. Every `.html` view must be rewritten.
-- **differs**: Go embeds views in the binary (prod), Rust reads from disk at runtime (rust:docs/views.md L262).
-- **Go only**: `viteAsset` helper (go:docs/vite.md "In views"); NOT FOUND in Rust templates (rust:crate/laravel-rust-http-0.1.4/src/view/jinja.rs registers only `vite`, `vite_react_refresh`).
-- **Go only**: dedicated `vite.md` doc (CSP, SRI, env vars, "Vite in tests"); Rust covers Vite inside `templates.md` "Assets with Vite" (+ `laravel-vite-rust-0.1.1` crate).
+- **differs**: Go embeds views in the binary (prod), Rust reads from disk at runtime (rust:docs/views.md #reloading-views).
+- **Go only**: `viteAsset` helper (go:docs/vite.md "In views"); NOT FOUND in Rust templates (rust:crate/laravel-rust-http/src/view/jinja.rs registers only `vite`, `vite_react_refresh`).
+- **Go only**: dedicated `vite.md` doc (CSP, SRI, env vars, "Vite in tests"); Rust covers Vite inside `templates.md` "Assets with Vite" (+ the `laravel-vite-rust` crate).
 - **Go only**: `AssertMetaMissing`, `AssertLinkMissing` named variants; Rust uses generic `missing(key)`.
-- **Rust only**: `csp_nonce()` / `view::use_csp_nonce` documented in templates (rust:docs/templates.md L496-525); Go covers CSP in go:docs/vite.md "Content Security Policy".
-- **differs**: Go view tests have `AssertRenders(view, data)` (go:docs/views.md L398); NOT FOUND in Rust views.md.
+- **Rust only**: `csp_nonce()` / `view::use_csp_nonce` documented in templates (rust:docs/templates.md #content-security-policy-nonces); Go covers CSP in go:docs/vite.md "Content Security Policy".
+- **differs**: Go view tests have `AssertRenders(view, data)` (go:docs/views.md #testing-views); Rust has `assert_view_is`, `_has`, `_present`, `_where`, `_missing`.
 
 ---
 
@@ -3325,7 +3540,7 @@ async fn the_application_returns_a_successful_response(app: Application) {
 #[laravel::test(app = app_in_euros)]  // custom builder fn
 ```
 Env override sets are the same list on both (`APP_ENV, APP_DEBUG, BCRYPT_ROUNDS=4, BROADCAST_CONNECTION=discard, CACHE_STORE/FEATURE_STORE/SESSION_DRIVER/WORKFLOW_STORE=memory, INERTIA_SSR=false, MAIL_MAILER=log, OTEL_SDK_DISABLED, QUEUE_CONNECTION=sync, SMS_SENDER=log`; apps add `SEARCH_ENGINE=database`). Both read `.env.testing` instead of `.env` when present, then apply overrides; both fill a fresh `APP_KEY` if missing.
-Evidence: `go:app/tests/tests.go`, `go:docs/testing.md` L144-180; `rust:appP/src/testing.rs`, `rust:app3/src/testing.rs`, `rust:docs/testing.md` L111-170. `#[laravel::test]` macro: `rust:crate/laravel-rust-macros-0.1.4/src/lib.rs` L107.
+Evidence: `go:app/tests/tests.go`, `go:docs/testing.md` #configuring-your-tests, #making-requests; `rust:appP/src/testing.rs`, `rust:app3/src/testing.rs`, `rust:docs/testing.md` #configuring-your-tests, #making-requests. `#[laravel::test]` macro: `rust:crate/laravel-rust-macros/src/lib.rs` `test`.
 
 Running: Go `go test ./...`, `go test ./tests/feature -run Invitations`, `-v`, `-race`. Rust `cargo test`, `cargo test invitations`, `cargo nextest run`, `-- --nocapture`.
 
@@ -3333,9 +3548,9 @@ Running: Go `go test ./...`, `go test ./tests/feature -run Invitations`, `-v`, `
 
 Same model on both: numbered per-runner copies of the test DB (`laravel_test_1`, ...) created on PostgreSQL/MySQL (user needs CREATE DATABASE), kept between runs, rebuilt when code/migrations change (schema dump loaded first), each test in a never-committed transaction (app transactions become savepoints).
 - Go: copy per **test package**; SQLite -> fresh in-memory DB per client (`go:docs/testing.md` "Refreshing the database").
-- Rust: copy per **test**; rebuild triggered by app code change only, not test changes (`touch src/app.rs && cargo test`) (`rust:docs/testing.md` L746-777). SQLite in-memory: NOT FOUND in Rust testing.md.
+- Rust: copy per **test**; rebuild triggered by app code change only, not test changes (`touch src/app.rs && cargo test`) (`rust:docs/testing.md` #refreshing-the-database). SQLite in-memory: NOT FOUND in Rust testing.md.
 
-Seeding: Go `client.Seed("posts")`, `laraveltest.SeedOnce("roles")`; Rust `app.seed(seeders::posts).await`, builder `.seed_once(crate::seeders::roles)`, builder `.seed(..)`. Factories: Go `client.Create(factories.User)`, `client.CreateMany(3, factories.Post.For("user", user))`; Rust `User::factory().create().await?`, `create!(User { .. }).await?`.
+Seeding: Go `client.Seed("posts")`, `laraveltest.SeedOnce("roles")`; Rust `app.seed(seeders::posts).await`, builder `.seed_once(crate::seeders::roles)`, builder `.seed(..)`. Factories: Go `client.Create(factories.User)`, `client.CreateMany(3, factories.Post.For(user))`; Rust `User::factory().create().await?`, `create!(User { .. }).await?`.
 DB assertions: Go `client.AssertDatabaseHas("posts", db.Values{...})`, `AssertDatabaseMissing/Count/Empty`, `AssertModelExists/Missing`, `client.OnConnection("reporting")`; Rust `app.assert_database_has("posts", json!({...})).await`, `..._missing/_count/_empty`, `assert_model_exists/_missing`, `.connection("reporting")`.
 
 ### 3.3 Requests, auth, bearer tokens
@@ -3346,10 +3561,12 @@ DB assertions: Go `client.AssertDatabaseHas("posts", db.Values{...})`, `AssertDa
 | Form | `client.Post("/x", url.Values{...})` | `app.post("/x").form([("k","v")]).await` |
 | JSON | `client.PostJSON("/api/x", body)`, `GetJSON`, `PutJSON`, `PatchJSON`, `DeleteJSON` | `app.post("/api/x").json(json!({..})).await` |
 | Raw body | `client.PostBody(path, ct, bytes)` | `.header("content-type", ..).body(..)` |
-| Upload | `client.Upload(path, fields, webtest.FakeFile(...))` | `.attach("avatar", Attachment::from_path(..))` |
+| Upload | `client.Upload(path, fields, webtest.FakeFile(field, name, kb))` | `.attach("avatar", Attachment::from_path(..))` |
 | Header | `client.WithHeader(k, v)` (returns client) | `.header(k, v)` (per request) |
 | Bearer | `client.WithToken("t")` | `.token("t")` |
 | IP | `client.WithIP("203.0.113.7")` (default `192.0.2.1`) | `.with_ip([203,0,113,7])` (default `127.0.0.1`) |
+| Cookies between requests | kept, like a browser; `client.NewBrowser()` starts another visitor | every request starts empty: `.with_cookies_from(&response)` |
+| Redirects | followed; `AssertRedirect(path)` checks the first answer, later asserts the final page | not followed: `assert_redirect_to(path)`, or `.follow_redirects()` on the request |
 | Acting as | `client.ActingAs(&user).Get(..)` | `app.get(..).acting_as(&user).await` |
 | Auth asserts | `AssertAuthenticated()`, `AssertAuthenticatedAs(&u)`, `AssertGuest()` | `assert_authenticated()`, `assert_authenticated_as(&u)`, `assert_guest()` |
 | Named routes | `client.Route(...)`, `SignedRoute`, `TemporarySignedRoute` | `route!(posts::index)?` |
@@ -3358,7 +3575,7 @@ The Rust API port (`rust:app3/tests/users.rs`) sends JWTs with `.header("authori
 
 ### 3.4 JSON assertions
 
-| Go (`go:src/webtest/json.go`, `fluent.go`) | Rust (`rust:docs/testing.md` L551-670) |
+| Go (`go:src/webtest/json.go`, `fluent.go`) | Rust (`rust:docs/testing.md` #testing-json-apis, #fluent-json-assertions) |
 |---|---|
 | `AssertJSON(want)` | `assert_json(json!(..))` |
 | `AssertExactJSON`, `AssertSimilarJSON` | `assert_exact_json`, `assert_similar_json` |
@@ -3380,7 +3597,7 @@ Go: `fake := <pkg>test.New(client)`, one per kind per client, asserts are generi
 | Subsystem | Go | Rust | Notes |
 |---|---|---|---|
 | Events | `eventtest.New` - `AssertDispatched[E](match...)`, `AssertDispatchedTimes`, `AssertNotDispatched`, `AssertNothingDispatched` | `event::fake()` - `assert_dispatched`, `_times`, `_where`, `assert_not_dispatched(_where)`, `assert_nothing_dispatched` | |
-| Queue | `queuetest.New` - `AssertPushed/PushedTimes/NotPushed/NothingPushed/PushedWithoutChain/Chained/Batched/BatchCount/NothingBatched/BatchCancelled`, plus attempt asserts `AssertReleased/ReleasedAfter/Deleted/Failed/FailedWith/Succeeded` | `queue::fake()` - `assert_pushed(_times/_where)`, `assert_not_pushed(_where)`, `assert_nothing_pushed`, `assert_pushed_without_chain`, `assert_chained`, `assert_batched`, `assert_batch_count`, `assert_nothing_batched` | job-attempt asserts and `BatchCancelled` Go only |
+| Queue | `queuetest.New` - `AssertPushed/PushedTimes/NotPushed/NothingPushed/PushedWithoutChain/Chained/Batched/BatchCount/NothingBatched/BatchCancelled`, plus attempt asserts `AssertReleased/ReleasedAfter/Deleted/Failed/FailedWith/Succeeded` | `queue::fake()` - `assert_pushed(_times/_where)`, `assert_not_pushed(_where)`, `assert_nothing_pushed`, `assert_pushed_without_chain`, `assert_chained`, `assert_batched`, `assert_batch_count`, `assert_nothing_batched`; one attempt: `app.job(job).await`, then `assert_released/released_after/deleted/failed/failed_with/succeeded/batch_cancelled` | Go runs one attempt with `queuetest.Attempt(t, ctx, job)` |
 | Mail | `mailtest.New` - `AssertSent/SentTimes/NotSent/NothingSent/Queued/QueuedTimes` | `mail::fake()` - `assert_sent(_times/_where)`, `assert_not_sent`, `assert_nothing_sent`, `assert_queued(_times/_where)` | |
 | Notifications | `notificationtest.New` - `AssertSent/SentTo/SentTimes/NotSent/NotSentTo/NothingSent` | `notification::fake()` - same + `_where`, `assert_sent_to_where` | |
 | HTTP client | `httpclienttest.New` - `Respond`, `PreventStrayRequests`, `AllowStrayRequests`, `AssertSent/SentCount/NotSent/NothingSent` | `client::fake().with("api.github.com/*", json!(..))` - `assert_sent`, `assert_sent_count`, `assert_not_sent`, `assert_nothing_sent` | |
@@ -3394,30 +3611,30 @@ Go: `fake := <pkg>test.New(client)`, one per kind per client, asserts are generi
 | Social login | `client.FakeSocial(...)` | `social::fake().with(..)` | |
 | Service swap | mutate `services.From(client.Context()).Billing = fake` | `app.swap(Stripe::fake())` / `app.swap_as` (container) | |
 
-Evidence: Go `go:src/<pkg>test/*.go` (`^func (f *Fake) Assert*`), `go:docs/testing.md` "Fakes"; Rust `rust:crate/laravel-rust-{events,queue,notifications,client,schedule,workflow,http,feature}-0.1.4/src/**/fake.rs` (`pub fn assert_*`), `rust:docs/testing.md` L880-1008.
+Evidence: Go `go:src/<pkg>test/*.go` (`^func (f *Fake) Assert*`), `go:docs/testing.md` "Fakes"; Rust `rust:crate/laravel-rust-{events,queue,notifications,client,schedule,workflow,http,feature}/src/**/fake.rs` (`pub fn assert_*`), `rust:docs/testing.md` #fakes, #swapping-services.
 
 ### 3.6 Time
 
-Go: `client.Travel(25*time.Hour)`, `TravelTo(t)`, `Now()`, `Freeze()`, `FreezeSecond()`, `TravelBack()`; app code reads `date.Now(ctx)` (`go:src/laraveltest/clock.go`). Rust: `app.travel(25.hours())`, `travel_to(time)`, `freeze_time()`, `freeze_second()`, `travel_back()`; app code reads `laravel::now()` (`rust:docs/testing.md` L1010-1037). Per-test isolated clock on both.
+Go: `client.Travel(25*time.Hour)`, `TravelTo(t)`, `Now()`, `Freeze()`, `FreezeSecond()`, `TravelBack()`; app code reads `date.Now(ctx)` (`go:src/laraveltest/clock.go`). Rust: `app.travel(25.hours())`, `travel_to(time)`, `freeze_time()`, `freeze_second()`, `travel_back()`; app code reads `laravel::now()` (`rust:docs/testing.md` #time-travel). Per-test isolated clock on both.
 
 ### 3.7 Calling code directly / console
 
 Go: pass `client.Context()` (or `client.ActingAs(&u).Context()`) to functions; `client.Command("posts:prune --days=30", laraveltest.Answer(q, a)).AssertSuccessful()`. Rust: test body runs inside the app context, `app.resolve::<T>().await`; `app.command("x").await.assert_successful()`, prompts via `expects_question`/`expects_confirmation`.
 
 **Asymmetries (testing):**
-- **differs**: Go test = plain `func TestX(t *testing.T)` + `tests.New(t)`; Rust = `#[laravel::test]` with `app: Application` param; a param-less Rust test is a unit test with no app (rust:docs/testing.md L57-70).
+- **differs**: Go test = plain `func TestX(t *testing.T)` + `tests.New(t)`; Rust = `#[laravel::test]` with `app: Application` param; a param-less Rust test is a unit test with no app (rust:docs/testing.md #unit-and-application-tests).
 - **differs**: Go per-test env override `tests.New(t, laraveltest.Env(...))`; Rust needs a builder fn named in `#[laravel::test(app = f)]`.
 - **differs**: Go headers/token set on a derived client (sticky); Rust per-request builder methods.
 - **differs**: Go fakes bound to a client (`<pkg>test.New(client)`); Rust fakes are drop guards scoped to the test task.
 - **differs**: DB copy granularity per package (Go) vs per test (Rust).
-- **Go only**: `slacktest`, queue job-attempt asserts (`AssertReleased`, `AssertFailed`, ...), `client.Attempt`, `AssertRenders`, `client.NewBrowser()`, `WithoutRedirects`, `From(page)`, `AssertNotStarted` for workflows, SQLite in-memory test DB.
+- **Go only**: `slacktest`, `client.NewBrowser()`, `WithoutRedirects`, `AssertNotStarted` for workflows, SQLite in-memory test DB.
 - **Rust only**: `_where` closure variants on most fakes; `app.swap`/`swap_as` container swapping; `cargo nextest` support; builder-level `.seed(..)`.
 
 ---
 
 ## 4. Strings (and numbers)
 
-Go: package functions `str.X(s, ...)` in `go:src/str/`; numbers in `go:src/number/`. Rust: extension trait `laravel::str::Str` on `&str`/`String` (in prelude), `"s".x(...)`; randoms are free fns `laravel::str::random` etc. (`rust:crate/laravel-rust-core-0.1.4/src/str/mod.rs`).
+Go: package functions `str.X(s, ...)` in `go:src/str/`; numbers in `go:src/number/`. Rust: extension trait `laravel::str::Str` on `&str`/`String` (in prelude), `"s".x(...)`; randoms are free fns `laravel::str::random` etc. (`rust:crate/laravel-rust-core/src/str/mod.rs`).
 
 ```go
 slug := str.Slug("My First Post")
@@ -3460,6 +3677,21 @@ let id: Uuid = laravel::str::uuid7(); // typed
 - **differs**: UUID/ULID are `string` in Go (models with string PK do not auto-generate, set `ID: str.UUID7()`); typed `Uuid`/`Ulid` in Rust with auto-generation on model create (rust:docs/strings.md "Random strings").
 - **Go only**: `str.Plural(word, count)` count form; `number` package (go:docs/strings.md "Numbers", "Money"). Rust docs title is "Strings" (no numbers section); grep for `abbreviate|file_size|ordinal|cents|currency` across `laravel-rust-*/src` finds nothing.
 - **Rust only**: `chop_start`/`chop_end` (Go points to `strings.TrimPrefix/TrimSuffix`).
+
+---
+
+## 5. Translations
+
+| | Go | Rust |
+|---|---|---|
+| files | `lang/es.json`, English text as the key, plural objects, `=0` | the same files, unchanged |
+| shipping | embedded: `lang/lang.go` with `//go:embed *.json`, `Translations: lang.Files` in the options | read from `lang/` at run time: deploy the folder with the binary |
+| default | `APP_LOCALE`, `APP_FALLBACK_LOCALE` | same |
+| text | `lang.Get(ctx, "Welcome back, :name!", "name", u.Name)` | `lang::get!("Welcome back, :name!", name = u.name)` |
+| count | `lang.Choice(ctx, n, ":count comment", ":count comments")` | `lang::choice!(n, ":count comment", ":count comments")` |
+| per request | `r.WithContext(lang.WithLocale(r, r.PreferredLocale()))` in a middleware | `lang::set_locale(..)` with `request.preferred_locale()` |
+
+Trap: Go carries the locale on `ctx`, so a helper without the request's `ctx` answers in the default language. Validation messages are translated through the same files on both, so include them in the replay.
 
 ---
 
@@ -3506,23 +3738,23 @@ let id: Uuid = laravel::str::uuid7(); // typed
 
 | item | Go->Rust | Rust->Go | evidence |
 |---|---|---|---|
-| Inertia client version (v3, `@inertiajs/react ^3.8.0`) | same | same | go:app/package.json, rust:appP/package.json |
-| `resources/js/pages/**` location and lookup | reusable unchanged | reusable unchanged | go:docs/inertia.md L224, rust:docs/inertia.md L180 |
+| Inertia client version (v3) | same | same | go:app/package.json, rust:appP/package.json |
+| `resources/js/pages/**` location and lookup | reusable unchanged | reusable unchanged | go:docs/inertia.md #rendering-pages, rust:docs/inertia.md #rendering-pages |
 | `resources/js/app.tsx` (`createInertiaApp({ serverHead: true })`) | reusable (Rust adds optional `laravel:restarted` reload hook) | reusable (drop hook or keep; harmless) | go:app/resources/js/app.tsx, rust:appP/resources/js/app.tsx |
 | `vite.config.ts` (laravel + inertia + react + tailwind plugins) | reusable; Rust adds `target/**` ignores, `refresh: ['resources/views/**']` | reusable; Go lists `resources/css/app.css` as extra input | go:app/vite.config.ts, rust:appP/vite.config.ts |
-| Page object keys (`component, props, url, version, flash, *Props metadata, encryptHistory, clearHistory, preserveFragment`) | identical | identical | go:src/inertia/page.go L36-49, resolve.go L33-44; rust:crate/inertia-laravel-rust-0.1.1/src/page.rs |
-| `data-page` script + mount div markup | identical | identical | go:src/inertia/page.go L269, rust:crate/inertia-laravel-rust-0.1.1/src/response.rs L305 |
-| `errors` prop shape (first message string per field) | same | same | go:src/inertia/inertia.go L160, rust:.../response.rs L213 |
+| Page object keys (`component, props, url, version, flash, *Props metadata, encryptHistory, clearHistory, preserveFragment`) | identical | identical | go:src/inertia/page.go `page`, resolve.go `metadata`; rust:crate/inertia-laravel-rust/src/page.rs |
+| `data-page` script + mount div markup | identical | identical | go:src/inertia/page.go `rootView`, rust:crate/inertia-laravel-rust/src/response.rs `document` |
+| `errors` prop shape (first message string per field) | same | same | go:src/inertia/inertia.go `shared`, rust:crate/inertia-laravel-rust/src/response.rs |
 | `flash` read via `usePage().flash` | same | same | go:docs/inertia.md "Flash data", rust:docs/inertia.md "Flash data" |
-| `head` prop for `serverHead` | same name by default | same unless Rust renamed via `inertia_prop` | go:src/inertia/inertia.go L256, rust:crate/laravel-rust-http-0.1.4/src/head/config.rs L28 |
+| `head` prop for `serverHead` | same name by default | same unless Rust renamed via `inertia_prop` | go:src/inertia/inertia.go `headProp`, rust:crate/laravel-rust-http/src/head/config.rs `default` |
 | `Error` page component props (`error.status`, `error.message`) | same | same | go:docs/inertia.md "Error pages", rust:docs/inertia.md "Error pages" |
 | Prop names/casing | only if handlers emit same keys; Go string keys vs Rust idents (snake_case unless `camelKey => var`) | Rust snake_case keys must be kept verbatim in Go maps/json tags | rust:docs/inertia.md "Props", go:docs/inertia.md "Props" |
 | Serialized model JSON (field names, hidden fields) | depends on `json` tags vs serde attrs; must match | same | go:docs/inertia.md (`json:"-"`), rust:docs/inertia.md (`#[serde(skip)]`) |
 | Root view `resources/views/app.html` | NOT reusable: rewrite Go template -> Jinja (`{{.Body}}`->`{{ inertia }}` etc.) | NOT reusable: reverse rewrite | go:app/resources/views/app.html, rust:appP/resources/views/app.html |
-| SSR bundle (`npm run build:ssr`, `node bootstrap/ssr/app.js`, port 13714) | same; `INERTIA_SSR_URL` not supported in Rust | same | go:src/config/config.go L328, rust:crate/inertia-laravel-rust-0.1.1/src/ssr.rs L79 |
+| SSR bundle (`npm run build:ssr`, `node bootstrap/ssr/app.js`, port 13714) | same; `INERTIA_SSR_URL` not supported in Rust | same | go:src/config/config.go `FromEnv`, rust:crate/inertia-laravel-rust/src/ssr.rs `new` |
 | Asset versioning (manifest hash default) | same | same | both inertia.md "Asset versioning" |
-| Big integers (`preserveBigIntegers`) | Rust config method exists, undocumented | available | go:docs/inertia.md "Props", rust:crate/inertia-laravel-rust-0.1.1/src/config.rs L137 |
-| Test page-file check extensions (`tsx,jsx,ts,js,vue,svelte`) | same | same | go:src/webtest/inertia.go L61, rust:crate/inertia-laravel-rust-0.1.1/src/testing.rs L60 |
+| Big integers (`preserveBigIntegers`) | Rust config method exists, undocumented | available | go:docs/inertia.md "Props", rust:crate/inertia-laravel-rust/src/config.rs `preserve_big_integers` |
+| Test page-file check extensions (`tsx,jsx,ts,js,vue,svelte`) | same | same | go:src/webtest/inertia.go `page`, rust:crate/inertia-laravel-rust/src/testing.rs `PAGE_EXTENSIONS` |
 
 Verdict: the JS frontend (`resources/js`, `resources/css`, `package.json`, `vite.config.ts`) runs unchanged across the port as long as the server emits the same prop keys and model JSON. Server-side templates (`resources/views/*.html`) must be rewritten between `html/template` and Jinja.
 
@@ -3535,18 +3767,16 @@ NOT FOUND in Rust (present in Go):
 - `number` package (Format, Abbreviate, FileSize, Percentage, Ordinal, Cents, Currency).
 - `str.Plural(word, count)` count overload.
 - Slack-specific fake (`slacktest`).
-- Queue job-attempt assertions (`AssertReleased`, `AssertReleasedAfter`, `AssertDeleted`, `AssertFailed`, `AssertFailedWith`, `AssertSucceeded`), `AssertBatchCancelled`.
 - Workflow `AssertNotStarted`; SMS plain `AssertSent`/`AssertQueued` (only `_times`/`_where`).
-- `AssertRenders(view, data)` view assertion.
 - SQLite in-memory test database note in testing.md.
 - Docs for `all_errors`, `root_id`, `preserve_big_integers` (exist in source `inertia::Config`, not in docs).
 
 NOT FOUND in Go (present in Rust):
 - Renameable Inertia `head` prop (`head.inertia_prop(..)`).
 - `Inertia` handler extractor (`inertia.flash(..).back()`), `request.inertia()` in error renderers.
-- `inertia::null()`, `.when(cond, ..)`, `try_lazy`, `once(..).fresh_if(..)`.
+- `inertia::null()`, `.when(cond, ..)`.
 - `#[laravel::test]` attribute / param-less unit test mode (Go uses plain `testing`).
-- `_where` closure variants on event/queue/mail/notification/broadcast/process/workflow fakes (Go uses optional `match ...func(E) bool` args on some, e.g. `AssertDispatched[E](match...)`).
+- `_where` closure variants on event/queue/mail/notification/broadcast/workflow fakes (Go uses optional `match ...func(E) bool` args on some, e.g. `AssertDispatched[E](match...)`).
 - Container `app.swap` / `swap_as` (Go mutates `services.From(ctx)` fields instead).
 - `chop_start` / `chop_end` string helpers.
 - Runtime-pluggable view engines (`laravel::view::Engine`) and `csp_nonce()` documented in templates.md (Go documents CSP in vite.md).
