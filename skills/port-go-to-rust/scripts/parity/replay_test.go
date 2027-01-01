@@ -64,8 +64,12 @@ func TestReplay(t *testing.T) {
 		"APP_ENV":   "testing",
 		"APP_DEBUG": "false",
 		"APP_KEY":   os.Getenv("PARITY_APP_KEY"),
+		"APP_URL":   "http://localhost", // replay.php's host
 		// The app must list sqlite.Driver in bootstrap/app.go for this URL to work.
-		"DATABASE_URL":     "sqlite://" + database,
+		"DATABASE_URL": "sqlite://" + database,
+		// Blank, or the app's .env could send reads and writes to its real database.
+		"DB_WRITE_URL":     "",
+		"DB_READ_HOSTS":    "",
 		"CACHE_STORE":      "memory",
 		"SESSION_DRIVER":   "memory",
 		"QUEUE_CONNECTION": "sync",
@@ -107,11 +111,16 @@ func TestReplay(t *testing.T) {
 		if who != "" && who != "null" {
 			req.Header.Set("Authorization", scheme+" "+tokens[who])
 		}
+		host := "localhost" // replay.php's host; httptest's default would change absolute URLs in bodies
 		for k, v := range r.H {
+			if strings.EqualFold(k, "Host") {
+				host = substitute(v) // Go ignores a Host header; it reads req.Host
+				continue
+			}
 			req.Header.Set(k, substitute(v))
 		}
 		if strings.HasPrefix(r.U, "/") {
-			req.Host = "localhost" // replay.php's host; httptest's default would change absolute URLs in bodies
+			req.Host = host
 		}
 		// A new browser per request: a login must not carry over, and redirects are captured, not followed.
 		res := client.NewBrowser().WithoutRedirects().Do(req)
