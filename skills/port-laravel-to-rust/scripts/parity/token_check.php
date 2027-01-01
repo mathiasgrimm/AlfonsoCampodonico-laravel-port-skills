@@ -13,7 +13,12 @@ $method = $argv[4] ?? 'GET';
 foreach (array_filter(explode(',', getenv('PARITY_ENV') ?: '')) as $pair) {
     putenv($pair);
 }
-foreach (['APP_DEBUG=false', 'LOG_CHANNEL=stderr', 'SESSION_DRIVER=array'] as $default) {
+// A cached config would ignore every variable above.
+putenv('APP_CONFIG_CACHE=' . __DIR__ . '/no-cached-config.php');
+$defaults = ['APP_DEBUG=false', 'LOG_CHANNEL=stderr', 'SESSION_DRIVER=array'];
+// A DB_URL in .env would beat DB_DATABASE.
+if (getenv('DB_DATABASE') !== false) $defaults[] = 'DB_URL=';
+foreach ($defaults as $default) {
     [$k] = explode('=', $default, 2);
     if (getenv($k) === false) putenv($default);
 }
