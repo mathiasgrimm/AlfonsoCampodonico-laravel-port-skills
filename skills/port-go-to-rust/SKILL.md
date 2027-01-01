@@ -145,7 +145,8 @@ Each step compiles (`cargo build`, `cargo clippy`) before the next.
 - **Behaviour parity**: every Go test has a Rust counterpart.
 - **Mutation check**: `python3 -I scripts/parity/mutate.py mutants.json -- cargo test --quiet`.
   5–10 mutants that each break one behaviour; all must be `KILLED`. `NO-BUILD` is not a
-  survivor, rewrite it.
+  survivor, rewrite it. `UNCLEAR` means the command failed, but its output
+  doesn't show that a test did: read what it prints.
 - **Side-by-side replay** (required for any app with API clients; the only check that
   catches byte-level JSON differences). Both sides run in-process, no servers:
   1. Make a parity dir with `fixture.sqlite` (production-like data), `requests.json`

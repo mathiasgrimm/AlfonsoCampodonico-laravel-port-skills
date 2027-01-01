@@ -261,8 +261,9 @@ Each step should build (`go build ./...`, `go vet ./...`) before the next one st
   Write 5–10 mutants (`file`, `old`, `new`, `label`) that each break one behaviour
   (a policy, a filter, a validation rule, an expiry check). Every mutant should be
   `KILLED`. `NO-BUILD` is not a survivor: rewrite the mutant until it compiles. A
-  `SURVIVED` mutant is either a missing test (write one) or equivalent (say why). The
-  script always restores the file.
+  `SURVIVED` mutant is either a missing test (write one) or equivalent (say why).
+  `UNCLEAR` means the command failed, but its output doesn't show that a test did: read
+  what it prints. The script restores the file, unless it's killed with SIGKILL.
 - **Side-by-side replay**: required for any app with API clients; it's the only check
   that catches byte-level JSON differences. `scripts/parity/` runs in-process on both
   sides, so it needs no servers or ports:
