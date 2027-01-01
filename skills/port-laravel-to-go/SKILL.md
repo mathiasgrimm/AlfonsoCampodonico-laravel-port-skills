@@ -203,12 +203,12 @@ Each step should build (`go build ./...`, `go vet ./...`) before the next one st
      - On a PHP database the skeleton's sessions, cache and jobs migrations are **not**
        skipped (their names differ from PHP's) and `migrate` fails on the existing
        tables. See "Existing PHP databases" below.
-     - Apps without table drivers (sessions on `cookie`, `file`, `memory` or `redis`,
-       cache on `memory` or `redis`, queues on `sync`, `redis` or `sqs`) can instead keep
-       their own PHP framework-table migrations and skip the skeleton's. But a worker
-       can't write to PHP's `failed_jobs`: it logs an error and the failed job is lost.
-       With `redis` or `sqs`, keep the skeleton's jobs migration under `go_*` names, or
-       choose to drop failed jobs with `cfg.Queue.Failed.Discard`.
+     - Apps with sessions on `cookie`, `file`, `memory` or `redis` and the cache on
+       `memory` or `redis` can instead keep their own PHP migrations for those tables and
+       skip the skeleton's. Keep the skeleton's jobs migration, under `go_*` names, if the
+       app uses batches (on any queue driver, `sync` too) or a `redis` or `sqs` worker.
+       PHP's `job_batches` and `failed_jobs` have other columns: dispatching a batch fails,
+       and a failed job is lost. `cfg.Queue.Failed.Discard` covers failed jobs only.
    - **Diff the schema** with sorted `PRAGMA table_info`/`index_list`/
      `foreign_key_list` per table on SQLite (or `information_schema`), not raw
      `.schema` text, which is full of cosmetic noise.
@@ -282,11 +282,12 @@ Each step should build (`go build ./...`, `go vet ./...`) before the next one st
      POST, PUT, PATCH and DELETE requests to web routes: the Go test client sends it by
      itself, and without it PHP answers 419.
   3. Run `php -d display_errors=stderr scripts/parity/replay.php <php-app> requests.json tokens.json > php.json`.
-     Use `PARITY_ENV` for the PHP app's database and drivers, and `PARITY_AUTH_SCHEME`
-     for the token prefix.
+     Use `PARITY_ENV` for the PHP app's database and drivers (`DB_DATABASE`, the copy, is
+     required), and `PARITY_AUTH_SCHEME` for the token prefix.
   4. Copy `scripts/parity/replay_test.go` to `tests/parity/replay_test.go` unchanged and
      run `PARITY_DIR=... PARITY_APP_KEY=... PARITY_GO_ENV="DB_TIME_PRECISION=0,..." go test ./tests/parity -run Replay -count=1`.
-     It writes `go.json`.
+     It writes `go.json`. It redirects only the default database: point any other
+     connection that the app's code configures at a copy first, in PHP too.
   5. Run `python3 -I scripts/parity/compare.py php.json go.json --mask ...` and fix every
      `STATUS`/`TYPE`/`BODY`/`BYTES-ONLY` line until it reports 0.
 
@@ -379,7 +380,8 @@ With the same `APP_KEY`:
   - Remember-me cookies and password-reset tokens.
   - Argon2 hashes can't be read, and the login fails before any rehash. Check them with
     a Go Argon2 library in the login handler and store a bcrypt hash, or make those users
-    reset their password.
+    reset their password. Either way PHP's Argon2 driver throws on the new bcrypt hash, so
+    set `HASH_VERIFY=false` in PHP for as long as you may go back to it.
 - **Polymorphic rows:** Go stores the Go type name. Give each morph type a
   `MorphName()` returning PHP's stored value (the class name, or the alias from the
   morph map) to read existing rows.
