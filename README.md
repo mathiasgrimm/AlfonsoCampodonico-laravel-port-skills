@@ -1,9 +1,19 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="art/banner-dark.png">
+    <img src="art/banner-light.png" alt="laravel-port-skills: Laravel PHP, Go and Rust" width="100%">
+  </picture>
+</p>
+
 # laravel-port-skills
 
 [![Newest Laravel releases](https://github.com/AlfonsoCampodonico/laravel-port-skills/actions/workflows/versions.yml/badge.svg)](https://github.com/AlfonsoCampodonico/laravel-port-skills/actions/workflows/versions.yml)
 [![Laravel version the skills were checked against](https://img.shields.io/badge/dynamic/json?label=Laravel&query=%24%5B%22port-laravel-to-rust%22%5D.from&url=https%3A%2F%2Fraw.githubusercontent.com%2FAlfonsoCampodonico%2Flaravel-port-skills%2FHEAD%2Fversions.json)](https://github.com/laravel/framework)
 [![Laravel for Rust version the skills were checked against](https://img.shields.io/badge/dynamic/json?label=Laravel%20for%20Rust&query=%24%5B%22port-laravel-to-rust%22%5D.to&url=https%3A%2F%2Fraw.githubusercontent.com%2FAlfonsoCampodonico%2Flaravel-port-skills%2FHEAD%2Fversions.json)](https://github.com/laravel/rust)
 [![Laravel for Go version the skills were checked against](https://img.shields.io/badge/dynamic/json?label=Laravel%20for%20Go&query=%24%5B%22port-laravel-to-go%22%5D.to&url=https%3A%2F%2Fraw.githubusercontent.com%2FAlfonsoCampodonico%2Flaravel-port-skills%2FHEAD%2Fversions.json)](https://github.com/laravel/go)
+
+> [!NOTE]
+> This is an independent, community project. It is not an official or first-party Laravel project, and is not affiliated with, endorsed by, or sponsored by Laravel. "Laravel" is a trademark of its respective owner.
 
 Skills for porting apps between Laravel PHP, [Laravel for Go](https://github.com/laravel/go) and [Laravel for Rust](https://github.com/laravel/rust), for Claude Code, Codex, or Cursor.
 
