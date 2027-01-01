@@ -383,12 +383,14 @@ With the same `APP_KEY`:
     PHP job straight to the failed jobs, which is one more reason for separate tables.
   - Remember-me cookies and password-reset tokens.
   - Argon2 hashes can't be read, and the login fails before any rehash. Set
-    `HASH_DRIVER=bcrypt` and `HASH_VERIFY=false` in PHP some time before the cutover: PHP
-    then reads both kinds and turns Argon2 into bcrypt at each login. Keep both settings
-    while you may go back to PHP, or it throws on bcrypt hashes or writes Argon2 again.
-    This changes the live PHP app, so ask the user. Whoever hasn't logged in by then
-    resets their password, or you check the old hash with a Go Argon2 library in the login
-    handler and store a bcrypt one.
+    `HASH_DRIVER=bcrypt` and `HASH_VERIFY=false` in PHP some time before the cutover: from
+    Laravel 11.1 on, PHP then reads both kinds and turns Argon2 into bcrypt at each login,
+    unless the app's own `config/hashing.php` sets other values. Laravel 10 doesn't rehash
+    at login. Keep both settings while you may go back to PHP, or it throws on bcrypt hashes
+    or writes Argon2 again. This changes the live PHP app, so ask the user. Whoever hasn't
+    logged in by then resets their password, or you check the old hash with a Go Argon2
+    library in the login handler and store a bcrypt one (not for a password over 72 bytes,
+    which `hash.Make` refuses).
 - **Polymorphic rows:** Go stores the Go type name. Give each morph type a
   `MorphName()` returning PHP's stored value (the class name, or the alias from the
   morph map) to read existing rows.
