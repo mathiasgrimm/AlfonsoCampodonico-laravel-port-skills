@@ -37,7 +37,7 @@ mutants = json.load(open(sys.argv[1]))
 command = sys.argv[3:]
 
 # Go: "--- FAIL: TestX". Rust: "test tests::x ... FAILED", or "tests::x --- FAILED" with --quiet.
-NAME_RE = re.compile(r"--- FAIL: (\S+)|^test (\S+) \.\.\. FAILED|^(\S.*) --- FAILED$", re.M)
+NAME_RE = re.compile(r"^\s*--- FAIL: (\S+)|^test (\S+) \.\.\. FAILED|^(\S.*) --- FAILED$", re.M)
 # Go's "FAIL<tab>package" is no proof: it also prints that when no test ran.
 FAIL_RE = re.compile(r"^test result: FAILED", re.M)
 # Whole tool lines only, so a test that talks about build failures doesn't match.

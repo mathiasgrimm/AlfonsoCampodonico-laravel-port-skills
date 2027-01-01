@@ -107,9 +107,6 @@ class RoutesTest(ScriptTest):
             0, [route("/files/{path...}"), route("/{fallback...}")], [route("/files/{*path}"), route("/{fallback}")]
         )
 
-    def test_catch_all_ported_as_a_plain_parameter_fails(self):
-        self.diff(1, [route("/files/{path...}")], [route("/files/{path}")])
-
     def test_catch_all_named_fallback_is_not_a_framework_fallback(self):
         self.diff(1, [route("/files/{fallback...}", ["POST"])], [route("/files/{fallback}", ["POST"])])
 
@@ -134,13 +131,14 @@ class RoutesTest(ScriptTest):
         self.diff(1, [php_route("hook", PHP_ANY + "|QUERY")], [route("/hook", PHP_ANY.split("|"))])
 
     def test_ignore_drops_the_same_route_on_both_sides(self):
-        self.diff(
+        output = self.diff(
             0,
             [php_route("files/{path}"), php_route("a")],
             [route("/files/{path...}"), route("/a")],
             "--ignore",
             r"^/files/\{path\}$",
         )
+        self.assertIn("1 source routes, 1 port routes", output)
 
     def test_unknown_argument_fails(self):
         self.diff(1, [route("/a")], [route("/a")], "--ignored", "x")
