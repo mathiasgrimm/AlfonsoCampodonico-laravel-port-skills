@@ -239,6 +239,11 @@ Each step should build (`go build ./...`, `go vet ./...`) before the next one st
    `Destroy`. Keep every URI, method, route name (`.Name(..)`; resources are named
    automatically) and middleware. Bind models explicitly in the handler
    (`model.FromRoute[T](r)`).
+   - **Nested routes:** for `/users/{user}/posts/{post:slug}` PHP only finds that user's
+     posts, without any setting. Go's `model.FromRoute` finds anyone's, so a user can open
+     another user's record. Use `model.Related[models.Post](&user).FromRoute(r)` for every
+     nested route with a custom key or `scopeBindings()`, and test it with another user's
+     record.
 9. **Middleware**: struct values, not string aliases. PHP `terminate()` →
    `r.AfterResponse` (not `laravel.OnFinish`, which runs before the response is sent).
 10. **Views**: Inertia pages copy across; Blade → framework templates.
