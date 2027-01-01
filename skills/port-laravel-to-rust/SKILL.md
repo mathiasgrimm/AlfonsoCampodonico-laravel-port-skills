@@ -171,13 +171,13 @@ Pick the database feature in `Cargo.toml` (`database-postgres`, `database-mysql`
 `APP_KEY`, `APP_CIPHER` and `APP_PREVIOUS_KEYS`: bcrypt passwords,
 `encrypted` columns and values from `Crypt::encryptString` then work in both apps (tested).
 Sessions and remember-me cookies don't carry over, so users must sign in again. Argon2
-hashes don't work in Rust. With `HASH_DRIVER=bcrypt` and `HASH_VERIFY=false`, a PHP app on
-Laravel 11.1 or later reads both kinds and turns an Argon2 hash into bcrypt when its user
-signs in (tested), unless its own `config/hashing.php` sets other values. Set before the
-cutover, that moves most users over, and PHP keeps working if you go back to it. It changes
-the live PHP app, so ask the user. Laravel 10 doesn't rehash at login. Everyone else needs a
-password reset, or a verifier of your own. Passwords over 72 bytes, bcrypt's limit, need a
-reset either way: a `Password` field refuses them. Values
+hashes don't work in Rust. If the user agrees to change the live PHP app, set
+`HASH_DRIVER=bcrypt` and `HASH_VERIFY=false` there some time before the cutover (Laravel
+11.1 or later; its own `config/hashing.php` may override them), and keep both while you may
+go back: `Auth::attempt` then turns Argon2 into bcrypt (tested). `Hash::check`, as in
+Sanctum's example for API tokens, doesn't. Passwords that still start with `$argon2` at the
+cutover need a reset, or a verifier of your own. Passwords over 72 bytes always need a
+reset: a `Password` field refuses them. Values
 from `Crypt::encrypt` are PHP-serialized: leave them as they are and parse them (see
 "Encryption" in the map).
 The library is always named `app`, so imports start with `app::`.

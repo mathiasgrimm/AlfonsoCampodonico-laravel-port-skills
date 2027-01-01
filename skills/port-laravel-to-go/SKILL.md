@@ -382,15 +382,13 @@ With the same `APP_KEY`:
   - Queue payloads: drain the PHP queues before switching workers. A Go worker sends a
     PHP job straight to the failed jobs, which is one more reason for separate tables.
   - Remember-me cookies and password-reset tokens.
-  - Argon2 hashes can't be read, and the login fails before any rehash. Set
-    `HASH_DRIVER=bcrypt` and `HASH_VERIFY=false` in PHP some time before the cutover: from
-    Laravel 11.1 on, PHP then reads both kinds and turns Argon2 into bcrypt at each login,
-    unless the app's own `config/hashing.php` sets other values. Laravel 10 doesn't rehash
-    at login. Keep both settings while you may go back to PHP, or it throws on bcrypt hashes
-    or writes Argon2 again. This changes the live PHP app, so ask the user. Whoever hasn't
-    logged in by then resets their password, or you check the old hash with a Go Argon2
-    library in the login handler and store a bcrypt one (not for a password over 72 bytes,
-    which `hash.Make` refuses).
+  - Argon2 hashes can't be read. If the user agrees to change the live PHP app, set
+    `HASH_DRIVER=bcrypt` and `HASH_VERIFY=false` there some time before the cutover
+    (Laravel 11.1 or later; its own `config/hashing.php` may override them), and keep both
+    while you may go back: `Auth::attempt` then turns Argon2 into bcrypt. `Hash::check`, as
+    in Sanctum's example for API tokens, doesn't. Passwords that still start with `$argon2`
+    at the cutover need a reset, or a Go Argon2 library in the login handler that stores a
+    bcrypt hash (`hash.Make` refuses passwords over 72 bytes).
 - **Polymorphic rows:** Go stores the Go type name. Give each morph type a
   `MorphName()` returning PHP's stored value (the class name, or the alias from the
   morph map) to read existing rows.
