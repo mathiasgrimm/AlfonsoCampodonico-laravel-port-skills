@@ -94,16 +94,22 @@ impl RequestGuard for SanctumTokens {
     type User = User;
 
     async fn user(&self, request: &mut Request) -> laravel::Result<Option<User>> {
-        let Some((id, secret)) = request.bearer_token().and_then(|token| token.split_once('|')) else {
-            return Ok(None);
+        let Some(token) = request.bearer_token() else { return Ok(None) };
+        // `{id}|{secret}`, or only the secret, as older Sanctum versions issued it.
+        let (id, secret) = match token.split_once('|') {
+            Some((id, secret)) => {
+                let Ok(id) = id.parse::<i64>() else { return Ok(None) };
+                (Some(id), secret)
+            }
+            None => (None, token),
         };
-        let Ok(id) = id.parse::<i64>() else { return Ok(None) };
         let hash = hex::encode(Sha256::digest(secret));
 
         let token: Option<SanctumToken> = db::table("personal_access_tokens")
             .filter(col("tokenable_type").eq("App\\Models\\User"))
             .filter(col("token").eq(hash))
-            .find(id)
+            .when_some(id, |query, id| query.filter(col("id").eq(id)))
+            .first()
             .await?;
         let Some(token) = token else { return Ok(None) };
         if token.expires_at.is_some_and(|at| at <= Timestamp::from(laravel::now())) {
@@ -130,7 +136,7 @@ Put `.middleware(Authenticate::via::<SanctumTokens>())` on the routes, and read 
 - Another token model, `tokenable` type or morph map name: change the query.
 - Issuing tokens: insert the same row with `token: hex::encode(Sha256::digest(&secret))`, where `secret` is `laravel::str::random(48)`, and return `{id}|{secret}`.
 
-Tested: a token from PHP works in Rust and its `last_used_at` is updated, and a wrong one gets a 401 (SQLite and PostgreSQL); a token issued by Rust works in both, and an expired one gets a 401 (SQLite). The rename was tested on SQLite and PostgreSQL, not on MySQL.
+Tested: a token from PHP works in Rust and its `last_used_at` is updated, and a wrong one gets a 401 (SQLite and PostgreSQL); a PHP token without its `{id}|` works as in PHP, a token issued by Rust works in both, and an expired one gets a 401 (SQLite). The rename was tested on SQLite and PostgreSQL, not on MySQL.
 
 ## Addenda from trial ports
 
