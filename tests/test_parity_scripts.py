@@ -4,9 +4,12 @@ Run with: python3 -m unittest discover tests
 Only one copy is exercised; test_copies.py checks that the others are identical.
 """
 import json
+import os
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -88,8 +91,12 @@ class CompareTest(ScriptTest):
         self.assertEqual(code, 0, output)
 
 
-def route(uri, methods=("GET", "HEAD")):
-    return {"methods": list(methods), "uri": uri, "middleware": []}
+def route(uri, methods=("GET", "HEAD"), **extra):
+    return {"methods": list(methods), "uri": uri, "middleware": [], **extra}
+
+
+def php_route(uri, method="GET|HEAD"):
+    return {"domain": None, "method": method, "uri": uri, "middleware": []}
 
 
 class RoutesTest(ScriptTest):
@@ -99,8 +106,7 @@ class RoutesTest(ScriptTest):
         )
 
     def test_same_routes_pass(self):
-        php = [{"method": "GET|HEAD", "uri": "posts/{post}", "middleware": []}]
-        code, output = self.diff(php, [route("/posts/{post}")])
+        code, output = self.diff([php_route("posts/{post}")], [route("/posts/{post}", domain="")])
         self.assertEqual(code, 0, output)
 
     def test_missing_route_fails(self):
@@ -126,39 +132,122 @@ class RoutesTest(ScriptTest):
         self.assertEqual(code, 1, output)
 
     def test_php_catch_alls_match_go_and_rust(self):
-        php = [{"method": "GET|HEAD", "uri": "files/{path}", "middleware": []}]
         for uri in ("/files/{path...}", "/files/{*path}"):
             with self.subTest(uri=uri):
-                code, output = self.diff(php, [route(uri)])
+                code, output = self.diff([php_route("files/{path}")], [route(uri)])
                 self.assertEqual(code, 0, output)
 
+    def test_rust_catch_all_named_fallback_is_not_a_parameter(self):
+        code, output = self.diff([route("/files/{*fallback}")], [route("/files/{fallback}")])
+        self.assertEqual(code, 1, output)
 
-# Stands in for `go test` and `cargo test`: reads app.txt and fails the way they do.
-SUITE = """
-import sys
-app = open("app.txt").read()
-if "broken" in app:
-    sys.exit("error: could not compile `app`")
-if "allow = all" in app:
-    print("--- FAIL: TestPolicy (0.00s)")
-    sys.exit(1)
-if "limit = 99" in app:
-    print("posts::limit --- FAILED")
-    sys.exit(101)
-if "crash" in app:
-    sys.exit(2)
+    def test_php_fallback_and_any_match_go_and_rust(self):
+        verbs = "GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS"
+        for any_php in (verbs, verbs + "|QUERY"):
+            for any_port, fallback in (([], "/{fallback...}"), (["ANY"], "/{fallback}")):
+                with self.subTest(php=any_php, port=any_port):
+                    code, output = self.diff(
+                        [php_route("hook", any_php), php_route("{fallbackPlaceholder}")],
+                        [route("/hook", any_port), route(fallback)],
+                    )
+                    self.assertEqual(code, 0, output)
+
+    def test_php_route_for_some_verbs_is_not_any(self):
+        code, output = self.diff([php_route("hook", "GET|HEAD|POST")], [route("/hook", ["ANY"])])
+        self.assertEqual(code, 1, output)
+
+    def test_ignore_drops_the_same_route_on_both_sides(self):
+        code, output = self.diff(
+            [php_route("files/{path}"), php_route("a")],
+            [route("/files/{path...}"), route("/a")],
+            "--ignore",
+            r"^/files/\{path\}$",
+        )
+        self.assertEqual(code, 0, output)
+        self.assertIn("1 source routes, 1 port routes", output)
+
+    def test_missing_or_changed_domain_fails(self):
+        a, b = route("/d", domain="a.test"), route("/d", domain="b.test")
+        for source, port in (([a, b], [a]), ([a], [b])):
+            with self.subTest(source=source, port=port):
+                code, output = self.diff(source, port)
+                self.assertEqual(code, 1, output)
+                self.assertRegex(output, r"MISSING in port: GET [ab]\.test/d")
+
+    def test_same_domains_pass(self):
+        routes = [route("/d", domain="a.test"), route("/d", domain="b.test"), route("/d")]
+        code, output = self.diff(routes, [*routes[:2], route("/d", domain=None)])
+        self.assertEqual(code, 0, output)
+
+    def test_route_listed_twice_on_one_side_fails(self):
+        # PHP can't tell these two Go routes apart.
+        code, output = self.diff([php_route("x/{id}")], [route("/x/{id}"), route("/x/{id...}")])
+        self.assertEqual(code, 1, output)
+        self.assertIn("EXTRA in port:   GET /x/{id}", output)
+
+    def test_bad_arguments_fail(self):
+        for args in (("--ignored", "x"), ("--ignore",)):
+            with self.subTest(args=args):
+                code, output = self.diff([route("/a")], [route("/a")], *args)
+                self.assertEqual(code, 1, output)
+                self.assertIn("Markdown table", output)
+
+
+# Stands in for `go test` and `cargo test`. Lines are copied from their real output.
+SUITE = r"""
+import subprocess, sys, time
+app = open("app.txt", newline="").read()
+for word, code, output in (
+    ("allow = all", 1, "--- FAIL: TestPolicy (0.00s)\nFAIL\tapp/a\t0.006s"),
+    ("limit = 99", 101, "posts::limit --- FAILED\ntest result: FAILED. 0 passed; 1 failed"),
+    ("go panic", 1, "panic: boom\nFAIL\tapp/a\t0.006s\nFAIL"),
+    ("go json panic", 1, '{"Action":"output","Package":"a","Output":"FAIL\\ta\\t0.006s\\n"}'),
+    ("cargo no name", 101, "test result: FAILED. 0 passed; 1 failed"),
+    ("cargo build", 101, "error: could not compile `app` (lib) due to 1 previous error"),
+    ("colour build", 101, "\x1b[1m\x1b[91merror\x1b[0m: could not compile `app` (lib) due to 1 previous error"),
+    ("go build", 1, "--- FAIL: TestV (0.00s)\nFAIL\tapp/a\t0.006s\nFAIL\tapp/b [build failed]\nFAIL"),
+    ("go setup", 1, "--- FAIL: TestV (0.00s)\nFAIL\tapp/b [setup failed]\nFAIL"),
+    ("go json build", 1, '"--- FAIL: TestV"\n{"Action":"output","Output":"FAIL\\tb [build failed]\\n"}'),
+    ("about builds", 1, "--- FAIL: TestCompiler (0.00s)\n    x_test.go:3: got [build failed], could not compile"),
+    ("crash", 2, "out of disk space"),
+):
+    if word in app:
+        print(output)
+        sys.exit(code)
+if "hang" in app:
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    open("started", "w").write(str(child.pid))
+    time.sleep(60)
 """
-APP = "allow = owner\nlimit = 10\nunused = 1\nsame\nsame\n"
+APP = "allow = owner\nlimit = 10\nunused = 1\nsame\nsame\naaa\n"
+
+
+def is_running(pid):
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return bool(state) and not state.startswith("Z")
 
 
 class MutateTest(ScriptTest):
-    def mutate(self, *mutants, app=APP, command=(sys.executable, "suite.py")):
+    def prepare(self, mutants, app=APP):
         self.write("suite.py", SUITE)
-        self.write("app.txt", app)
+        (self.dir / "app.txt").write_bytes(app.encode())
         self.write("mutants.json", [{"file": "app.txt", "old": old, "new": new} for old, new in mutants])
+
+    def assert_restored(self, app=APP):
+        self.assertEqual((self.dir / "app.txt").read_bytes(), app.encode(), "the file was not restored")
+
+    def mutate(self, *mutants, app=APP, command=(sys.executable, "suite.py")):
+        self.prepare(mutants, app)
         code, output = self.run_script("mutate.py", "mutants.json", "--", *command)
-        self.assertEqual((self.dir / "app.txt").read_text(), app, "the file was not restored")
+        self.assert_restored(app)
         return code, output
+
+    def assert_verdict(self, new, verdict, expected_code):
+        with self.subTest(new=new):
+            code, output = self.mutate(("unused = 1", new))
+            self.assertEqual(code, expected_code, output)
+            self.assertIn(f"-> {verdict}", output)
+            return output
 
     def test_killed_mutant_passes(self):
         code, output = self.mutate(("allow = owner", "allow = all"))
@@ -166,16 +255,22 @@ class MutateTest(ScriptTest):
         self.assertIn("KILLED TestPolicy", output)
 
     def test_failure_without_a_test_name_is_killed(self):
-        code, output = self.mutate(("unused = 1", "crash"))
-        self.assertEqual(code, 0, output)
-        self.assertIn("KILLED (exit 2", output)
+        for new in ("go panic", "go json panic", "cargo no name"):
+            self.assert_verdict(new, "KILLED (exit", 0)
 
-    def test_survivor_and_build_failure_fail(self):
-        for new, verdict in (("unused = 2", "SURVIVED"), ("broken", "NO-BUILD")):
-            with self.subTest(verdict=verdict):
-                code, output = self.mutate(("unused = 1", new))
-                self.assertEqual(code, 1, output)
-                self.assertIn(verdict, output)
+    def test_failure_without_a_failed_test_is_unclear(self):
+        output = self.assert_verdict("crash", "UNCLEAR (exit 2", 1)
+        self.assertIn("out of disk space", output)
+
+    def test_survivor_fails(self):
+        self.assert_verdict("unused = 2", "SURVIVED", 1)
+
+    def test_build_failure_fails_even_when_a_test_failed_too(self):
+        for new in ("cargo build", "colour build", "go build", "go setup", "go json build"):
+            self.assert_verdict(new, "NO-BUILD", 1)
+
+    def test_test_message_about_builds_is_not_a_build_failure(self):
+        self.assert_verdict("about builds", "KILLED TestCompiler", 0)
 
     def test_cargo_quiet_failures_are_named(self):
         code, output = self.mutate(("limit = 10", "limit = 99"))
@@ -203,12 +298,52 @@ class MutateTest(ScriptTest):
         code, output = self.mutate()
         self.assertEqual(code, 1, output)
 
+    def test_missing_command_prints_usage(self):
+        code, output = self.mutate(("unused = 1", "unused = 2"), command=())
+        self.assertEqual(code, 1, output)
+        self.assertIn("Usage:", output)
+
     def test_mutants_that_cannot_be_applied_are_skipped(self):
-        for old, new in (("absent", "x"), ("same", "crash"), ("limit = 10", "limit = 10")):
+        for old, new in (("absent", "x"), ("same", "crash"), ("aa", "crash"), ("limit = 10", "limit = 10")):
             with self.subTest(old=old, new=new):
                 code, output = self.mutate((old, new))
                 self.assertEqual(code, 1, output)
                 self.assertIn("SKIPPED", output)
+
+    def test_crlf_file_is_restored_exactly(self):
+        code, output = self.mutate(("allow = owner\r\n", "allow = all\r\n"), app=APP.replace("\n", "\r\n"))
+        self.assertEqual(code, 0, output)
+
+    def test_signals_stop_the_tests_and_restore_the_file(self):
+        for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(signal=signum.name):
+                self.prepare([("unused = 1", "hang")])
+                started = self.dir / "started"
+                started.unlink(missing_ok=True)
+                run = subprocess.Popen(
+                    [sys.executable, "-I", str(PARITY / "mutate.py"), "mutants.json", "--", sys.executable, "suite.py"],
+                    cwd=self.dir, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                    # A background shell job ignores SIGINT, and the script respects that.
+                    preexec_fn=lambda: signal.signal(signum, signal.SIG_DFL),
+                )
+                deadline = time.monotonic() + 20
+                while not (started.exists() and started.read_text()) and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                child = int(started.read_text())
+                try:
+                    while run.poll() is None and time.monotonic() < deadline:
+                        run.send_signal(signum)  # again and again, also during the restore
+                        time.sleep(0.001)
+                    errors = run.communicate(timeout=5)[1]
+                    # The negative code: one more signal arrived while Python was already exiting.
+                    self.assertIn(run.returncode, (128 + signum, -signum), errors)
+                    self.assertIn(f"stopped by {signum.name}", errors)
+                    self.assert_restored()
+                    self.assertFalse(is_running(child), "the test command is still running")
+                finally:
+                    run.kill()
+                    if is_running(child):
+                        os.kill(child, signal.SIGKILL)
 
 
 if __name__ == "__main__":

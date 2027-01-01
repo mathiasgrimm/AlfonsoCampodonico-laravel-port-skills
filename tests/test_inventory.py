@@ -52,6 +52,19 @@ class InventoryTest(unittest.TestCase):
         self.assertIn("- example.com/a v1.0.0", output)
         self.assertNotIn("example.com/b", output)
 
+    def test_only_the_indirect_comment_hides_a_dependency(self):
+        output = self.inventory(
+            SCRIPT,
+            "module app\n\nrequire\tgo.laravel.com v0.7.0\n\nrequire\texample.com/a v1.0.0\n\n"
+            "require example.com/indirect v1.0.0\n\nrequire (\n\texample.com/indirect2 v1.0.0\n"
+            "\texample.com/b v1.0.0 // indirect; pinned\n)\n",
+        )
+        self.assertRegex(output, r"- require\s+go\.laravel\.com v0\.7\.0")
+        self.assertIn("- example.com/a v1.0.0", output)
+        self.assertIn("- example.com/indirect v1.0.0", output)
+        self.assertIn("- example.com/indirect2 v1.0.0", output)
+        self.assertNotIn("example.com/b", output)
+
 
 if __name__ == "__main__":
     unittest.main()
