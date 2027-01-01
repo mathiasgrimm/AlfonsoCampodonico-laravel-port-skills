@@ -121,8 +121,8 @@ impl RequestGuard for SanctumTokens {
             .filter(col("id").eq(token.id))
             .update(values! { last_used_at: laravel::now(), updated_at: laravel::now() })
             .await?;
-        let abilities = serde_json::from_str(token.abilities.as_deref().unwrap_or("[]"))?;
-        request.extensions_mut().insert(Abilities(abilities));
+        let abilities: Option<_> = serde_json::from_str(token.abilities.as_deref().unwrap_or("null"))?;
+        request.extensions_mut().insert(Abilities(abilities.unwrap_or_default()));
 
         Ok(Some(user))
     }
@@ -143,6 +143,10 @@ impl RequestGuard for SessionUser {
     type User = User;
 
     async fn user(&self, request: &mut Request) -> laravel::Result<Option<User>> {
+        // A rejected token must not fall through to the session.
+        if request.headers().contains_key("authorization") {
+            return Ok(None);
+        }
         request.user().await
     }
 }
@@ -151,7 +155,7 @@ impl RequestGuard for SessionUser {
 - Another token model, `tokenable` type or morph map name: change the query.
 - Issuing tokens: insert the same row with `token: hex::encode(Sha256::digest(&secret))`, where `secret` is `laravel::str::random(48)` after the `token_prefix` from `config/sanctum.php`, if it's set, and return `{id}|{secret}`.
 
-Tested: a token from PHP works in Rust and its `last_used_at` is updated, and a wrong one gets a 401 (SQLite and PostgreSQL); a PHP token without its `{id}|` works as in PHP, a token issued by Rust works in both, and an expired one gets a 401 (SQLite). With `SessionUser`, a PHP token and a browser session both get a 200 on the same route, and a request with neither a 401 (SQLite). The rename was tested on SQLite and PostgreSQL, not on MySQL.
+Tested: a token from PHP works in Rust and its `last_used_at` is updated, and a wrong one gets a 401 (SQLite and PostgreSQL); a PHP token without its `{id}|` works as in PHP, a token issued by Rust works in both, and an expired one gets a 401 (SQLite). With `SessionUser`, a PHP token and a browser session both get a 200 on the same route, and a request with neither, or with a wrong token next to a session, a 401 (SQLite). The rename was tested on SQLite and PostgreSQL, not on MySQL.
 
 ## Addenda from trial ports
 
@@ -1028,7 +1032,7 @@ let id: Uuid = str::uuid();
 let ordered: Uuid = str::uuid7();
 let ulid: Ulid = str::ulid();     // laravel::str::Ulid
 ```
-- **ULIDs are lowercase** and a `Ulid` binds as lowercase text, as PHP's `HasUlids` keys are. PHP's `Str::ulid()` is uppercase, so the values it stored stop matching on PostgreSQL and SQLite: lowercase them, with every foreign key, or compare without case.
+- **ULIDs are lowercase** and a `Ulid` binds as lowercase text, as PHP's `HasUlids` keys are. PHP's `Str::ulid()` is uppercase, so the values it stored stop matching on PostgreSQL and SQLite: compare those without case (`lower(id)`). Lowercasing them rewrites primary and foreign keys, so that's the user's decision.
 - **Gotchas:** methods are on `&str`/`String` via `Str` trait (no `Str::` static calls, no fluent `Str::of()`/`Stringable`). Unicode-char based lengths. Slicing methods borrow, transforming methods allocate.
 - **Collections:** no `Collection`/`collect()` type — use Rust `Vec` + iterators (`iter().map().filter().collect()`); grep `Collection` in src/crates: 0 public types; `Arr::`: 0 hits.
 
