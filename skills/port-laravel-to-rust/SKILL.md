@@ -171,9 +171,11 @@ Pick the database feature in `Cargo.toml` (`database-postgres`, `database-mysql`
 `APP_KEY`, `APP_CIPHER` and `APP_PREVIOUS_KEYS`: bcrypt passwords,
 `encrypted` columns and values from `Crypt::encryptString` then work in both apps (tested).
 Sessions and remember-me cookies don't carry over, so users must sign in again. Argon2
-hashes don't work: those users need a password reset, or a verifier of your own. A PHP app
-that uses Argon2 in turn refuses the bcrypt hashes Rust writes, so give it
-`HASH_VERIFY=false` for as long as it may come back (tested). Values
+hashes don't work in Rust. With `HASH_DRIVER=bcrypt` and `HASH_VERIFY=false`, the PHP app
+reads both kinds and turns an Argon2 hash into bcrypt when its user signs in (tested). Set
+before the cutover, that moves most users over, and PHP keeps working if you go back to it.
+It changes the live PHP app, so ask the user. Everyone else needs a password reset, or a
+verifier of your own. Values
 from `Crypt::encrypt` are PHP-serialized: leave them as they are and parse them (see
 "Encryption" in the map).
 The library is always named `app`, so imports start with `app::`.
@@ -270,11 +272,12 @@ Each step should compile (`cargo build`) before the next one starts.
      `"h":{"Sec-Fetch-Site":"same-origin"}`: PHP answers 419 without it, while Rust's
      test client always sends it. Check CSRF itself against a running server.
   3. Run `php -d display_errors=stderr scripts/parity/replay.php <php-app> requests.json tokens.json > php.json`.
-     Set `PARITY_ENV` to point the PHP app at its copy of the database (`DB_DATABASE`, and
-     `DB_HOST` on a server; without them the script stops), and `PARITY_AUTH_SCHEME` for the
-     token prefix. The scripts don't redirect extra connections that the app configures in
-     code: point those at a copy first. They don't redirect file disks and calls to other
-     services either: fake them or leave those requests out.
+     Set `PARITY_ENV` to point the PHP app at its copy of the database (`DB_DATABASE`, and on
+     a server `DB_HOST` and `DB_PORT`; without them the script stops), and
+     `PARITY_AUTH_SCHEME` for the token prefix. The scripts don't redirect extra connections
+     that the app configures in code, and can't see a switch of database while a request is
+     handled (tenancy middleware): point those at a copy first. They don't redirect file
+     disks and calls to other services either: fake them or leave those requests out.
   4. Copy `scripts/parity/replay_test.rs` to the app's `tests/parity.rs` unchanged and
      run `PARITY_DIR=... PARITY_APP_KEY=... PARITY_RUST_ENV="K=V,..." cargo test --test parity`.
      It writes `rust.json`.
