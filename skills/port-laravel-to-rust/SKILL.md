@@ -29,7 +29,8 @@ framework at every step.
   Users and API clients must not notice the swap.
 - **Keep the database.** Port migrations so the Rust app produces the same schema, and
   confirm the Rust models read the existing production data. Never plan a data rewrite
-  unless the user asks.
+  unless the user asks, and never drop or recreate a table that PHP made. `migrate`
+  fails on a PHP database until you have done what "Existing databases" below says.
 - **Keep the frontend.** The Inertia pages (React, Vue or Svelte) carry over, but check
   two things:
   - **The server only speaks Inertia protocol v3** (`<script data-page>` markup). An app
@@ -49,7 +50,7 @@ order of authority:
 1. **The installed crate.** A new app ships its own agent skills in `.agents/skills/`
    (`writing-laravel-rust-apps`, `database-and-models`, `testing-laravel-rust-apps`,
    …) and a locator script:
-   `.agents/skills/writing-laravel-rust-apps/scripts/docs-path.sh` prints the docs
+   `node .agents/skills/writing-laravel-rust-apps/scripts/docs-path.mjs` prints the docs
    directory of the exact `laravel-rust` version in `Cargo.lock`. Read those skills
    once after scaffolding and use those docs for every API detail. The crate source
    is next to them in the cargo registry.
@@ -83,6 +84,9 @@ non-trivial: the inventory finds the files, it doesn't understand them.
 against. If the PHP repo must stay untouched, keep artisan and the tests from writing
 into it: `LOG_CHANNEL=stderr VIEW_COMPILED_PATH=<scratch>`, `DB_DATABASE=<scratch>.sqlite`
 (or a scratch database) for `migrate`, and `--cache-directory=<scratch>` for Pest.
+
+An app on an older Laravel is recorded as it is. Upgrading PHP first is optional and a
+project of its own; the baseline is the app that runs today.
 
 Common baseline blockers:
 - An app pinned to an older PHP needs `composer install --ignore-platform-req=php`.
@@ -133,8 +137,7 @@ cd <app> && cargo run -- migrate        # every `laravel <cmd>` is `cargo run --
 ```
 
 Then: rename `[package] name` in `Cargo.toml`, copy `.env.example` to `.env`, set
-`APP_KEY` (`cargo run -- key:generate` if the installed version has it, otherwise per
-`encryption.md`), and `npm install`. The skeleton's `.cargo/config.toml` puts the build
+`APP_KEY` to the PHP app's key (see below), and `npm install`. The skeleton's `.cargo/config.toml` puts the build
 dir under `~/.cargo`; if that isn't writable (sandboxes), set `CARGO_HOME` to a writable
 directory (`config.local.toml` can't override it).
 
@@ -163,10 +166,12 @@ can collide with the PHP app's page props.
 
 Pick the database feature in `Cargo.toml` (`database-postgres`, `database-mysql`,
 `database-sqlite`) to match the PHP app, and update the connection in
-`src/config/database.rs` to match. Copy the relevant `.env` keys, and keep
-`APP_KEY` only if you've confirmed the framework's encryption is compatible with the PHP
-payloads (sessions and encrypted columns); otherwise plan a key rotation or a forced
-re-login. The library is always named `app`, so imports start with `app::`.
+`src/config/database.rs` to match. Copy the relevant `.env` keys. Keep the PHP app's
+`APP_KEY`, `APP_CIPHER` and `APP_PREVIOUS_KEYS`: bcrypt passwords,
+`encrypted` columns and values from `Crypt::encryptString` then work in both apps (tested).
+Sessions and remember-me cookies don't carry over, so users must sign in again; values
+from `Crypt::encrypt`, which PHP serializes, need converting (see "Encryption" in the map).
+The library is always named `app`, so imports start with `app::`.
 
 ### 4. Port in dependency order
 
@@ -181,18 +186,19 @@ Each step should compile (`cargo build`) before the next one starts.
    tables (cache, jobs, failed_jobs, job batches, sessions) differ by design: timestamps
    are `datetime` rather than integer epochs, `failed_jobs` has different columns, and
    there are extra tables. Report those; don't try to make them match.
-   **Shortcut:** if the app runs on file, array, memory or sync drivers, keep the PHP
-   app's own framework-table migrations as they are and delete the skeleton's
-   `0001_01_01_*` ones. The schema is then identical and there's no migration-name
-   collision.
    **How to diff:** `.schema` text is full of cosmetic noise (quoting, case, `'0'` vs
    `0`). Compare sorted `PRAGMA table_info`/`index_list`/`foreign_key_list` per table
    on SQLite, or `information_schema` on Postgres/MySQL.
-   **Existing databases:** the Rust app records migrations in the same `migrations`
-   table, so if its migration filenames match the PHP ones it will treat the framework
-   tables as already migrated and never create its own shape. Plan a forward migration
-   that drops and recreates the framework tables the app uses (with the DB-backed
-   cache, queue or session driver), or name the files differently on purpose. On SQLite
+   **Existing databases: do this before the first `migrate` on one.** The Rust app
+   records its migrations in PHP's `migrations` table, by file name. Your migrations
+   keep the PHP file names, so they count as run. The skeleton's sessions, cache and
+   jobs migrations have other names than PHP's: they are not skipped, and `migrate`
+   fails with `table sessions already exists`. Don't drop PHP's tables to get past
+   that. Either give the framework its own tables (`app_sessions`, `app_cache`,
+   `app_jobs`, ...) next to PHP's, or use drivers without tables and delete the three
+   migrations. The steps are in "Existing databases", the first section of the concept
+   map. Run them on a copy of the production data and compare a dump before and after.
+   On SQLite
    the framework writes RFC 3339 timestamps (`2026-12-01T23:58:36+00:00`) where PHP
    wrote `2026-12-01 23:58:37`. It reads both, but text sorting and comparison across a
    mixed column break, so decide whether to normalise the existing rows.
@@ -203,7 +209,8 @@ Each step should compile (`cargo build`) before the next one starts.
 5. **Services**: classes with configuration or external clients → container services
    (`Inject<T>`). Stateless domain logic → plain `pub async fn` in a module.
 6. **Auth and authorization**: guards, login, password reset, verification, policies,
-   gates.
+   gates. If Sanctum tokens are in use, read "Live Sanctum tokens" in the concept map
+   first: the built-in tokens reject them.
 7. **Requests and validation**: `FormRequest` → `#[laravel::input]` structs with
    `#[validate(...)]`, taken as `Valid<T>`. Keep the error messages identical when API
    clients depend on them.
@@ -226,8 +233,10 @@ Each step should compile (`cargo build`) before the next one starts.
   `python3 -I scripts/parity/routes.py diff php-routes.json rust-routes.json --ignore '^/(_ignition|sanctum|_workflow)'`
   (reads both formats; compares methods, URIs and middleware short names). Expect noise on both
   sides: the PHP list has package routes (Inertia devtools, `storage/{path}`, `/mcp`),
-  and the Rust list always has `/_workflow/resume` but doesn't list the `/up` health
-  check (test `/up` with a request instead).
+  and the Rust list always has `/_workflow/resume`, has `/api/{fallback}` when there are
+  API routes, and doesn't list the `/up` health
+  check (test `/up` with a request instead). `Route::any` differs by one method, see
+  "Differences" below.
 - **Inertia pages**: compare the `data-page` JSON for each page. The Rust side adds a
   `head` prop when the server sets the title; `version` only matches after
   `npm run build`.
@@ -250,7 +259,9 @@ Each step should compile (`cargo build`) before the next one starts.
      itself on every run.
   2. Write `requests.json`: every endpoint, including the error paths (validation, 401,
      403, 404, 405, unknown route), signed-in and anonymous calls, and Unicode and HTML
-     in inputs.
+     in inputs. Give `POST`/`PUT`/`DELETE` requests to web routes the header
+     `"h":{"Sec-Fetch-Site":"same-origin"}`: PHP answers 419 without it, while Rust's
+     test mode skips the CSRF check. Check CSRF itself against a running server.
   3. Run `php -d display_errors=stderr scripts/parity/replay.php <php-app> requests.json tokens.json > php.json`.
      Set `PARITY_ENV` to point the PHP app at its copy of the database, and
      `PARITY_AUTH_SCHEME` for the token prefix.
@@ -262,7 +273,7 @@ Each step should compile (`cargo build`) before the next one starts.
 
   Mask only truly volatile values (issued tokens, "now" timestamps), and check those
   separately. For token auth, issue tokens with PHP and use them on both sides: that
-  proves existing sessions survive the cutover. Also check that a Rust-issued token
+  proves existing tokens survive the cutover. Also check that a Rust-issued token
   passes PHP, for a period when both apps run:
   `php -d display_errors=stderr scripts/parity/token_check.php <php-app> <rust-token> /api/user`
   should print `200`.
@@ -274,6 +285,12 @@ because it compiles.
 
 Verified against the framework docs. Details and the full list are in the concept map.
 
+- **`Route::any` lacks `QUERY`.** Since Laravel 13.50 it answers that method too; Rust's
+  `route.any` doesn't, and `route.on` refuses it. If clients use it, add the small Tower layer from
+  the map's "Routing" section.
+- **A CSRF mismatch is a 403**, with the header `X-CSRF-Error: token-mismatch`, not
+  PHP's 419. Change frontend code that checks for 419, or answer 419 from the error
+  handler (`TokenMismatch`, see "CSRF" in the map).
 - **No named routes.** A route is identified by its handler: `route('posts.show', $post)`
   becomes `route!(posts::show, &post)`. Drop `->name()`, but keep the names in
   `PORT_PLAN.md` so you can map every `route('…')` call site.
@@ -300,7 +317,8 @@ Verified against the framework docs. Details and the full list are in the concep
     note it.
 - **Validation is the biggest API-parity cost.** The framework's messages use Laravel
   10+ wording ("The :attribute field must be a string."), so apps on Laravel 9 or
-  earlier, or with `lang/` overrides, differ. There's also no equivalent for
+  earlier differ. `lang/` overrides move to one JSON file per language, keyed by the
+  English text (see "Localization" in the map). There's also no equivalent for
   `validationData()` wrapping with unprefixed keys. Typed input rejects PHP's loose
   types before your rules run, and `Query<T>` answers a bad optional parameter with 400
   where PHP gives 422 (and PHP reads a JSON body even on GET). For strict API parity,
@@ -317,33 +335,39 @@ Verified against the framework docs. Details and the full list are in the concep
   Search: `contains()` escapes `%` and `_`, unlike PHP's `'%'.$x.'%'`; for byte parity
   use `.like(format!("%{x}%"))`. Reading a relation you didn't eager-load panics, so eager
   load explicitly.
-- **Auth:** one session guard. There's no Sanctum or Passport, no closure gates and no
+- **Auth:** one session guard. There's no Passport, no closure gates and no
   `can:` middleware. Password reset tokens live in the cache, not a table.
-  - **Bearer or custom tokens are doable.** The framework has a `RequestGuard` (see
-    `authentication.md`), but it can't read the request body, only runs on routes that
-    require login (no optional auth on public routes), and
-    `laravel::auth::unauthenticated()` is private. What works is a middleware on the API
-    group that resolves the user from the header, query or body into a request
-    extension, plus a small `require_user` middleware.
+  Two-factor login, password confirmation and API tokens are built in.
+  - **Live Sanctum tokens need your own guard.** The built-in tokens use Sanctum's table
+    name, `personal_access_tokens`, with other columns and another token format. While
+    PHP-issued tokens must work, keep PHP's table, read it with a custom guard, and
+    don't enable `auth.tokens()` or its migration. Built-in tokens are fine when
+    there are no live tokens, or when every client can get a new one. Guard and table
+    steps: "Live Sanctum tokens", the second section of the concept map.
+  - **Other bearer or custom tokens** are a `RequestGuard` too (see
+    `authentication.md`). It can read the header, query or body, and `.optional()` lets
+    guests through on public routes.
   - **Check whether a "JWT" is really JWT before reaching for a crate.** Hand-rolled
     PHP formats (padded base64, hex HMAC keyed with raw `APP_KEY`, PHP-encoded JSON
     claims) need byte-exact Rust code, quirks included (RealWorld sets `iat == exp`),
     or every live token dies at cutover.
-  - Sanctum and Passport tokens are stored hashed in tables. Port the lookup the same
-    way (same hash, same table) to keep existing tokens valid.
+  - Passport tokens are JWTs checked against a table. Port the lookup the same
+    way (same key, same table) to keep existing tokens valid.
   - Policies port to `#[policy]`; `user.can(..)` returns a `bool`.
 - **No `Collection`, `Arr::`, `Str::of()`.** Use iterators and plain Rust. Carbon →
   Jiff, and the app timezone is always UTC.
 - **No `make:*` generators** except `make:migration`. Write the files by hand.
-- **Queues:** there are no unique jobs and no `WithoutOverlapping`/`RateLimited` job
+- **Queues:** neither side can run the other's queued jobs, so drain PHP's queues before
+  the switch. `ShouldBeUnique` is `#[job(unique)]`. There is no
+  `WithoutOverlapping`/`RateLimited` job
   middleware. Use cache locks or a gap decision.
 - **Mail transports:** only resend, ses, log and failover ship. An SMTP, Mailgun or
   Postmark app needs a decision.
-- **No MCP or `laravel/ai` support.** An `app/Mcp` server or `routes/ai.php` is a gap.
-  The options are a hand-written JSON-RPC handler, an MCP crate mounted as a service
-  (only if the installed framework can mount Tower services; check first), leaving that
+- **No MCP server.** An `app/Mcp` server or `routes/ai.php` is a gap.
+  The options are a hand-written JSON-RPC handler, leaving that
   path on PHP behind a proxy, or dropping it. Port the tool's logic into a plain
-  function either way, so it stays tested.
+  function either way, so it stays tested. `laravel/ai` does port, to the AI SDK
+  (Cargo feature `ai`).
 - **Root view and page titles:** the Blade root (`@vite`, `@inertiaHead`,
   `<x-inertia::head>`, font directives) becomes `resources/views/app.html`. Titles move
   server-side (the framework's head/`with_head` support; see `head.md` in the
@@ -354,7 +378,9 @@ Verified against the framework docs. Details and the full list are in the concep
 - **Flash messages:** port PHP's session flash with `Redirect::back().with(..)` and share
   it from the Inertia middleware, so the `flash` prop keeps its shape. `inertia::flash`
   produces a different prop shape.
-- **Login throttling:** the framework's limiter is a token bucket, while PHP's
+- **Login throttling is on by default** in `attempt` and `validate`: five tries a minute
+  per login and client network. Don't port a hand-written limiter next to it, or both
+  count; set the PHP limit with `.throttle(..)`. It is a token bucket, while PHP's
   `RateLimiter` is a fixed window. Keep PHP's user-facing message (often a validation
   error, not a 429), and note the algorithm difference.
 - **Service provider `boot()` defaults** (`Model::shouldBeStrict`, `Date::use`,
@@ -380,8 +406,9 @@ Verified against the framework docs. Details and the full list are in the concep
 
 - `references/concept-map.md`: PHP idiom → Rust equivalent for every feature area, with
   file locations, gotchas, doc pointers, the "Not available" list, Rust-only features
-  and CLI commands. It is long (~4.7k lines). Read its "Addenda from trial ports"
-  section first (lessons from three real ports, checked against 0.1.4), then the table
+  and CLI commands. It is long (~5k lines). Read its first three sections first
+  ("Existing databases", "Live Sanctum tokens", and "Addenda from trial ports": lessons
+  from real ports, checked against 0.7.0), then the table
   of contents, then only the sections for the area you are porting.
   Items marked "NOT FOUND" were checked against the docs and source; items marked
   "source only" exist but are undocumented, so read the source before using them.

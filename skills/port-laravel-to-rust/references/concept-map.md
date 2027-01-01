@@ -1,12 +1,140 @@
 # Laravel PHP → Laravel for Rust: concept map
 
-Reference for porting Laravel PHP apps to Laravel for Rust. Built from `laravel/rust-framework` 0.1.0 docs and source (Dec 2026); a trial port against `laravel-rust` 0.1.4 found every API used here still valid, but 20 doc files had changed. Treat this as an index: confirm details in the installed version's docs (`.agents/skills/writing-laravel-rust-apps/scripts/docs-path.sh` in the app). Every Rust name below is copied from the docs or source; anything absent is marked **NOT FOUND in docs** (or "source only: <path>"). When in doubt, open the doc named in each section header.
+Reference for porting Laravel PHP apps to Laravel for Rust. Checked against the docs and source of `laravel/rust-framework` 0.7.0 (January 2027) and Laravel PHP 13.50.0. Treat this as an index: confirm details in the installed version's docs (`node .agents/skills/writing-laravel-rust-apps/scripts/docs-path.mjs` in the app prints where they are). Every Rust name below is copied from the docs or source; anything absent is marked **NOT FOUND in docs** (or "source only: <path>"). When in doubt, open the doc named in each section header.
 
-Conventions: `PHP` block = Laravel idiom, `Rust` block = framework equivalent. **Files** = where code lives in the Rust app. **Gotchas** = deliberate differences. Global truths: no facades (free functions / extractors / task-local context instead), no reflection autowiring (explicit container factories), typed config structs instead of `config('a.b')`, `Result` + `?` instead of exceptions, async everywhere (`.await`), migrations compile into the binary, columns are checked at compile time, no named routes (URLs come from handler paths), only `make:migration` is a documented generator (`make:user` was in 0.1.0 source but not in 0.1.4).
+Conventions: `PHP` block = Laravel idiom, `Rust` block = framework equivalent. **Files** = where code lives in the Rust app. **Gotchas** = deliberate differences. Global truths: no facades (free functions / extractors / task-local context instead), no reflection autowiring (explicit container factories), typed config structs instead of `config('a.b')`, `Result` + `?` instead of exceptions, async everywhere (`.await`), migrations compile into the binary, columns are checked at compile time, no named routes (URLs come from handler paths), only `make:migration` is a generator.
 
-## Addenda from trial ports (verified on laravel-rust 0.1.4)
+## Existing databases
 
-Things a real port needed that the sections below don't cover. Each was checked against the 0.1.4 docs or crate source.
+Read this before you run `migrate` on a database that PHP created. The Rust app records its migrations in PHP's `migrations` table and compares file names only:
+
+- An app migration that keeps its PHP file name counts as run. That includes `0001_01_01_000000_create_users_table`.
+- The skeleton's `0001_01_01_000001_create_sessions_table`, `..000002_create_cache_table` and `..000003_create_jobs_table` have names PHP doesn't have, so they are **not** skipped. `migrate` runs them and stops with `table sessions already exists`.
+- Giving them PHP's names (`..000001_create_cache_table`, `..000002_create_jobs_table`, as some framework docs do) hides the problem: they count as run, and the app then meets PHP's columns, which don't fit.
+
+Don't drop or change PHP's tables. Give the framework its own, next to them:
+
+1. In `.env`: `SESSION_TABLE=app_sessions`, `DB_CACHE_TABLE=app_cache`, `DB_CACHE_LOCK_TABLE=app_cache_locks`, `DB_QUEUE_TABLE=app_jobs`, `DB_QUEUE_FAILED_TABLE=app_failed_jobs`.
+2. The batch tables have no variable. Set them in `src/config/queue.rs`:
+```rust
+use laravel::config::queue::{DatabaseBatches, Queue};
+use laravel::config::{self, Env};
+#[config::section]
+fn queue(env: &Env) -> Queue {
+    let mut queue = Queue::from_env(env);
+    queue.batches = DatabaseBatches::new().table("app_job_batches").jobs_table("app_job_batch_jobs");
+    queue
+}
+```
+3. Keep the skeleton's three migration files and their names, but replace each macro with the written-out migration from `session.md`, `cache.md` and `queues.md`, with the `app_` table names.
+4. Try it on a copy of the production data first: `migrate:status` lists PHP's own framework migrations as "ran, not registered" and the three as pending, `migrate` runs the three, and a dump before and after differs only by the new tables and three rows in `migrations`.
+
+Without the database drivers it's simpler: set the session, cache and queue drivers to something else and delete the three migrations.
+
+Other tables with the same name in both frameworks: `features` (`DB_FEATURE_TABLE`), `personal_access_tokens` (see the next section), and `agent_conversations` and `agent_conversation_messages` of the AI SDK.
+
+Tested with SQLite and PostgreSQL, on a seeded Laravel 13.50 database; PHP's `migrate` still worked on it afterwards. MySQL uses the same file name comparison (read in the source, not run).
+
+## Live Sanctum tokens
+
+Rust's personal access tokens are not Sanctum's. The table has the same name, `personal_access_tokens`, with other columns (`user_id` and `scopes` instead of `tokenable_type`, `tokenable_id` and `abilities`), and the token string has another format. The built-in guard rejects every token PHP issued.
+
+- **Tokens that must keep working:** leave PHP's table alone and read it with a custom guard. Don't call `auth.tokens()` and don't add `laravel::auth::tokens_table!()`: the table name can't be configured, so the migration would fail on PHP's table.
+- **No live tokens, or every client can get a new one:** use the built-in tokens (see "Authentication"). PHP's table must first make room for the new one. Once PHP no longer runs, rename it in a migration that comes before `tokens_table!()`, and rename its index too: on SQLite and PostgreSQL the index keeps its name and blocks the new one (`index personal_access_tokens_expires_at_index already exists`).
+
+```rust
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
+    tx.schema().rename("personal_access_tokens", "sanctum_tokens").await?;
+    tx.schema()
+        .alter("sanctum_tokens", |table| {
+            table.rename_index("personal_access_tokens_expires_at_index", "sanctum_tokens_expires_at_index");
+        })
+        .await
+}
+```
+
+A route takes the built-in tokens or a custom guard, not both: the built-in one isn't a `RequestGuard`.
+
+The custom guard for tokens that must keep working, in `src/http/guards.rs`. It needs the crates `sha2` and `hex`:
+
+```rust
+use std::collections::HashSet;
+
+use laravel::auth::RequestGuard;
+use laravel::container::singleton;
+use laravel::db::{self, col, values};
+use laravel::prelude::*;
+use laravel::time::Timestamp;
+use sha2::{Digest, Sha256};
+
+use crate::models::User;
+
+/// The abilities of the Sanctum token that authenticated the request.
+#[derive(Clone)]
+pub struct Abilities(HashSet<String>);
+
+impl Abilities {
+    pub fn can(&self, ability: &str) -> bool {
+        self.0.contains("*") || self.0.contains(ability)
+    }
+}
+
+#[derive(db::FromRow)]
+struct SanctumToken {
+    id: i64,
+    tokenable_id: u64,
+    abilities: Option<String>,
+    expires_at: Option<Timestamp>,
+}
+
+#[singleton]
+pub struct SanctumTokens;
+
+impl RequestGuard for SanctumTokens {
+    type User = User;
+
+    async fn user(&self, request: &mut Request) -> laravel::Result<Option<User>> {
+        let Some((id, secret)) = request.bearer_token().and_then(|token| token.split_once('|')) else {
+            return Ok(None);
+        };
+        let Ok(id) = id.parse::<i64>() else { return Ok(None) };
+        let hash = hex::encode(Sha256::digest(secret));
+
+        let token: Option<SanctumToken> = db::table("personal_access_tokens")
+            .filter(col("tokenable_type").eq("App\\Models\\User"))
+            .filter(col("token").eq(hash))
+            .find(id)
+            .await?;
+        let Some(token) = token else { return Ok(None) };
+        if token.expires_at.is_some_and(|at| at <= Timestamp::from(laravel::now())) {
+            return Ok(None);
+        }
+        let Some(user) = User::find(token.tokenable_id).await? else { return Ok(None) };
+
+        db::table("personal_access_tokens")
+            .filter(col("id").eq(token.id))
+            .update(values! { last_used_at: laravel::now() })
+            .await?;
+        let abilities = serde_json::from_str(token.abilities.as_deref().unwrap_or("[]"))?;
+        request.extensions_mut().insert(Abilities(abilities));
+
+        Ok(Some(user))
+    }
+}
+```
+
+Put `.middleware(Authenticate::via::<SanctumTokens>())` on the routes, and read abilities with `request.extension::<Abilities>()`. Then check what your PHP app uses beyond this:
+
+- `expiration` in `config/sanctum.php` also ends tokens by `created_at`; the guard above reads only `expires_at`.
+- Routes that SPA cookies may use too: chain `.or_session()`.
+- Another token model, `tokenable` type or morph map name: change the query.
+- Issuing tokens: insert the same row with `token: hex::encode(Sha256::digest(&secret))`, where `secret` is `laravel::str::random(48)`, and return `{id}|{secret}`.
+
+Tested: a token from PHP works in Rust and its `last_used_at` is updated, and a wrong one gets a 401 (SQLite and PostgreSQL); a token issued by Rust works in both, and an expired one gets a 401 (SQLite). The rename was tested on SQLite and PostgreSQL, not on MySQL.
+
+## Addenda from trial ports
+
+Things real ports needed that the sections below don't cover. Each was checked again against the 0.7.0 docs or crate source.
 
 **SQLite connection.** The skeleton's `src/config/database.rs` registers one connection named `postgres` and calls `.apply_env(env)`. For SQLite, rename that connection to match `DB_CONNECTION` (`sqlite`), switch the Cargo feature to `database-sqlite`, and keep the PHP file location with `DATABASE_URL=sqlite://database/database.sqlite?mode=rwc`. Tests with `refresh_database` then run on SQLite with nothing else (no Postgres needed). They leave numbered copies (`database/database_N.sqlite`); gitignore them.
 
@@ -14,7 +142,7 @@ Things a real port needed that the sections below don't cover. Each was checked 
 
 | PHP (`app.blade.php`) | Rust |
 |---|---|
-| `@vite([...])`, `@viteReactRefresh` | the skeleton's `app.html` Vite tags (keep its entry names, point them at the same `resources/js/app.tsx`) |
+| `@vite([...])`, `@viteReactRefresh` | the skeleton's `app.html` Vite tags (keep its entry names, point them at the same `resources/js/app.tsx`). `ASSET_URL` is read at runtime too: if the PHP app sets it, upload `public/build` there as `/build`, or remove it |
 | `<x-inertia::head>` / `@inertiaHead` | server-rendered head from `with_head` / `head::merge` (see below) |
 | `<x-inertia::app />` / `@inertia` | the skeleton's app root element |
 | `@fonts` (laravel-vite-plugin) | plain `<link>` tags, or the skeleton's font setup |
@@ -35,29 +163,32 @@ Things a real port needed that the sections below don't cover. Each was checked 
 
 **HTTP client fakes.** `client::fake()` returns `laravel::http::client::HttpFake`. Name that type in helper signatures; `FakeHttp` is wrong.
 
-**Cache `remember` and failures.** PHP apps rely on `Cache::remember` not storing `null`, so a failed lookup isn't cached. Don't assume Rust's `remember` behaves the same for `None` or errors. Use an explicit `get`, then `put` only on success.
+**Cache `remember` and failures.** PHP apps rely on `Cache::remember` not storing `null`, so a failed lookup isn't cached. Rust's `remember` stores `None` and returns it until the TTL ends; only an `Err` isn't stored (`Repository::remember`). Return an error for a failed lookup, or use an explicit `get`, then `put` only on success.
 
 **Timestamps on SQLite.** The framework writes RFC 3339 text (`2026-12-01T23:58:36.807358+00:00`); PHP wrote `2026-12-01 23:58:37`. Decoding accepts both (`laravel-rust-database` `decode_timestamp`), but text comparison and ordering across a mixed column break.
 
-**Framework-owned tables differ from PHP's by design.** In `cache::tables!()`, `queue::tables!()` and the skeleton's sessions table:
+**Framework-owned tables differ from PHP's by design.** In `session::table!()`, `cache::tables!()` and `queue::tables!()`:
 - Times are `datetime`, not integer epochs.
 - `failed_jobs` has `job_id`/`error` instead of `uuid`/`exception`.
 - There is an extra `job_batch_jobs` table and no `failed_job_ids`.
 - The skeleton has no `password_reset_tokens` (reset tokens live in the cache).
 
-The Rust migrator uses the same `migrations` table, and the skeleton's migration filenames match Laravel's defaults. On an existing PHP database those framework migrations therefore count as already run and the Rust-shaped tables are never created. Write a forward migration to drop and recreate them before turning on DB-backed cache, queue or session drivers.
+See "Existing databases" above before you run `migrate` on a database PHP created.
 
 **Route list.**
 - `route:list` doesn't show the `/up` health route; test it with a request.
-- It always shows the framework's `/_workflow/resume`.
+- It always shows the framework's `/_workflow/resume`, and `/api/{fallback}` (the built-in JSON 404) when the app has API routes.
 - Every `laravel <cmd>` runs as `cargo run -- <cmd>` without the CLI.
 
-**MCP / AI.** There's no MCP or `laravel/ai` support: grepping `mcp` across the 0.1.4 docs, src and crates finds nothing. The options are a hand-written JSON-RPC handler, an MCP crate (only if the framework can mount a Tower service, so check), keeping PHP behind a proxy for that path, or dropping it.
+**MCP.** There's no MCP server (`laravel/mcp`): `mcp` appears in the 0.7.0 docs and source only as an example of a dynamic tool. The options are a hand-written JSON-RPC handler, keeping PHP behind a proxy for that path, or dropping it. The router takes Tower layers but not Tower services, so an MCP crate has to be nested in the Axum router that `Application::into_router()` returns (source only), which you then serve yourself. `laravel/ai` does have an equivalent, see "AI SDK" below.
 
-**API shapes that cost a compile round each (0.1.4):**
+**API shapes that cost a compile round each:**
+- One handler, one route. Two routes to `posts::index` (web and API, say) compile, but every URL or redirect to it then fails with a 500: "handles more than one route". Give each route its own handler, or make the others `route.redirect(..)`.
+- `resource!` expands to calls on a variable named `route`, so the closure's parameter must have that name.
+- An optional `hashed` field can't be filled from an input struct: mark it `#[fill(skip)]` and set it on the builder (`create.pin(pin)`).
 - `exists_where(..)` (PHP `whereHas`) needs `use laravel::model::Relation;` in scope.
 - A single rule builder goes in an array: `[Rule::exists(..).filter(..)]`. A one-element tuple is rejected.
-- `ValidatesRequest::rules` takes `&self` (`validation.md`, around line 469).
+- `ValidatesRequest::rules` takes `&self`. Most forms don't implement the trait any more: `#[validate(authenticated, rules = Self::rules)]` names a method (see "Validation & FormRequest").
 - Comparing against a custom environment name: `Environment::as_str()` (core `config/app.rs`).
 - After `factory().count(n)` there are no per-field setters; use `for_(..)` or `state(..)`.
 - PHP `has('a.b', fn ($q) => ..)` in Inertia assertions → `scope("a.b", ..)`.
@@ -74,10 +205,10 @@ The Rust migrator uses the same `migrations` table, and the skeleton's migration
 - Faker: `boolean(u8)` takes a percentage; `unique()` has no `sentence()`.
 - The test client's `.token(..)` sends `Authorization: Bearer ..`. For other schemes (`Token ..`), set the header by hand.
 - Policies: `#[policy]`; `user.can(..)` returns `bool`.
-- No equivalent for `syncWithoutDetaching` or `firstOrCreate`: check existence, then insert, inside a transaction.
+- `syncWithoutDetaching` → `attach_missing`; `firstOrCreate` → `first_or_create`.
 - `Query<T>` rejects a bad optional parameter with 400. PHP's validator answers 422, so parse leniently and validate yourself where clients depend on 422.
-- `RequestGuard` (authentication.md) can't read the body, runs only on routes that require login, and `laravel::auth::unauthenticated()` is private. Token auth that also reads the body or query, or allows optional auth, is a middleware plus a request extension.
-- `DB_TIME_PRECISION=0` makes timestamps serialise like Carbon's `...000000Z` once formatted. The SQLite write format (RFC 3339) can't be changed in 0.1.4, so rows written by PHP and Rust sort wrongly together as text.
+- `RequestGuard` takes `&mut Request`, so a guard can read a token from the header, the query or the body (`load_input().await?` first). Chain `.optional()` for routes that guests may use. `laravel::auth::unauthenticated()` is private: return `Ok(None)` from the guard, or `laravel::abort(401)` from a middleware.
+- `DB_TIME_PRECISION=0` makes timestamps serialise like Carbon's `...000000Z` once formatted. The SQLite write format (RFC 3339) can't be changed, so rows written by PHP and Rust sort wrongly together as text.
 - Laravel 9 and earlier: messages and attribute naming differ. Lists show raw (`tagList.0`) in the 9.x wording, the framework rewords them, and the "(and N more errors)" summary differs.
 
 **Not available (add to the list below):** Glide or any image-manipulation server. The options are a small resize/crop handler on the `image` crate behind the same `/img/{*path}` URL, proxying `/img` to PHP, or serving originals.
@@ -86,6 +217,9 @@ The Rust migrator uses the same `migrations` table, and the skeleton's migration
 
 ## Table of contents
 
+- [Existing databases](#existing-databases)
+- [Live Sanctum tokens](#live-sanctum-tokens)
+- [Addenda from trial ports](#addenda-from-trial-ports)
 - **Core**
   - [Project structure & bootstrapping](#project-structure--bootstrapping--docs-structuremd-installationmd-lifecyclemd-migrationsmd-routingmd-inertiamd-testingmd)
   - [Request lifecycle](#request-lifecycle--docs-lifecyclemd)
@@ -111,6 +245,7 @@ The Rust migrator uses the same `migrations` table, and the skeleton's migration
   - [Middleware](#middleware--docs-middlewaremd)
   - [Requests](#requests--docs-requestsmd)
   - [Validation & FormRequest](#validation--formrequest--docs-validationmd)
+  - [Localization](#localization--docs-localizationmd)
   - [Responses, redirects, JSON, files, streams](#responses-redirects-json-files-streams--docs-responsesmd)
   - [Views & templates (Blade -> MiniJinja)](#views--templates-blade---minijinja--docs-viewsmd-templatesmd)
   - [Inertia](#inertia--docs-inertiamd-paginationmd)
@@ -155,6 +290,7 @@ The Rust migrator uses the same `migrations` table, and the skeleton's migration
   - [Feature flags (Pennant)](#feature-flags-pennant--docs-feature-flagsmd)
   - [File storage](#file-storage--docs-filesystemmd)
   - [HTTP client](#http-client--docs-http-clientmd)
+  - [AI SDK](#ai-sdk--docs-aimd)
 - **Async & messaging**
   - [Queues: config & drivers](#queues-config--drivers--docs-queuesmd)
   - [Queues: defining & dispatching jobs](#queues-defining--dispatching-jobs--docs-queuesmd)
@@ -226,12 +362,14 @@ return Application::configure(basePath: dirname(__DIR__))
 ```
 ```rust
 // src/app.rs  (assembled from structure/installation/migrations/routing/inertia/authentication docs)
-use laravel::Application;
 use laravel::foundation::ApplicationBuilder;
+use laravel::{Application, inertia, model};
+
+laravel::db::migrations!(fn migrations = "database/migrations");   // at module level
 
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
-        .with_migrations(laravel::db::migrations!("database/migrations"))
+        .with_migrations(migrations())
         .with_schema(laravel::db::schema!("database/schema"))
         .with_providers(|providers| { providers.add(example_package::InspireServiceProvider); })
         .with_auth(|auth, _| { auth.session::<model::Users<User>>(); })
@@ -272,7 +410,7 @@ pub fn configure() -> ApplicationBuilder {
         .refresh_database()
 }
 ```
-- **Cargo features** (on `laravel-rust`): default `inertia`, `minijinja`; `database-postgres` (default in new apps) | `database-mysql` | `database-sqlite` (each implies `database`); `redis`, `s3`, `sqs`, `ses`, `reverb`, `search`, `opentelemetry` (source: Cargo.toml `[features]`).
+- **Cargo features** (on `laravel-rust`): default `inertia`, `minijinja`; `database-postgres` (default in new apps) | `database-mysql` | `database-sqlite` (each implies `database`); `redis`, `s3`, `sqs`, `ses`, `reverb`, `search`, `ai`, `opentelemetry` (source: Cargo.toml `[features]`).
 - **Builder callbacks** in `src/app.rs`: `with_config`, `with_services`, `with_routing`, `with_middleware`, `with_views`, `with_events`, `with_commands`, `with_schedule`, `with_ticks`, `with_errors`, `with_logging`, `with_head`, `with_migrations`, `with_schema`, `with_auth`, `with_providers`, `booted`.
 - **Gotchas:**
   - Discovery is by attribute, not by registration: `#[command]`, `#[singleton]`, `#[bind]`, `#[listener]`, jobs, feature flags, `#[derive(Section)]` are found automatically — BUT only if the module is declared with `mod`. Forgetting a `mod` line silently skips the file (no warning).
@@ -302,7 +440,7 @@ use Illuminate\Http\Request; use Illuminate\Support\Facades\Route; // per-file i
 ```rust
 use laravel::prelude::*;
 
-#[derive(Deserialize)]
+#[laravel::input]
 pub struct Rename { name: Option<String> }
 
 pub async fn store(request: Request) -> laravel::Result<Redirect> {
@@ -341,7 +479,7 @@ use laravel::config::{self, Env};
 fn database(env: &Env) -> Database {
     let mut database = Database::from_env(env);
     database.add_connection("reporting",
-        ConnectionConfig::new(env.get("REPORTING_DATABASE_URL").unwrap_or_default()));
+        ConnectionConfig::new(env.get::<String>("REPORTING_DATABASE_URL").unwrap_or_default()));
     database
 }
 // src/config/mod.rs
@@ -407,7 +545,7 @@ async fn sessions_expire_after_five_minutes(app: Application) {
     assert_eq!(app.config().session.lifetime, 5.minutes());
 }
 ```
-- **Env vars:** `APP_NAME`, `APP_ENV` (`local`/`testing`/`staging`/`production`/other; **unset = production**), `APP_DEBUG`, `APP_KEY` (`base64:...`), `APP_URL`, `APP_BASE_PATH`, `APP_SIGNED_URL_IGNORE`, `DB_CONNECTION`, `DATABASE_URL`, `DB_MAX_CONNECTIONS`, `SERVER_HOST`, `SERVER_PORT`, `SERVER_SHUTDOWN_TIMEOUT`, `SERVER_MAX_CONNECTIONS`, `INERTIA_SSR`.
+- **Env vars:** `APP_NAME`, `APP_ENV` (`local`/`testing`/`staging`/`production`/other; **unset = production**), `APP_DEBUG`, `APP_KEY` (`base64:...`), `APP_URL`, `ASSET_URL`, `APP_LOCALE`, `APP_FALLBACK_LOCALE`, `APP_BASE_PATH`, `APP_SIGNED_URL_IGNORE`, `DB_CONNECTION`, `DATABASE_URL`, `DB_MAX_CONNECTIONS`, `SERVER_HOST`, `SERVER_PORT`, `SERVER_SHUTDOWN_TIMEOUT`, `SERVER_MAX_CONNECTIONS`, `SERVER_IDLE_TIMEOUT` (75s; keep it above the proxy's own idle timeout), `SERVER_BODY_TIMEOUT`, `INERTIA_SSR`.
 - `.env` syntax: `"..."` for spaces, `${NAME}` interpolation, `'...'` keeps `$` literal. Real env vars beat `.env`. Tests read `.env.testing` if present else `.env`.
 - **Files:** `src/config/*.rs`, `.env`, `.env.example`, `.env.testing`.
 - **Gotchas:**
@@ -526,6 +664,13 @@ context::forget_hidden("plan");
 // source only: context::all() (crates/core/src/context/values.rs)
 ```
 ```php
+app()->terminating(fn () => Storage::deleteDirectory($dir));
+```
+```rust
+context::on_finish(async move || { tokio::fs::remove_dir_all(&dir).await?; Ok(()) });
+context::on_finish_for("bulk-ops", async || Ok(()));   // same key replaces the pending callback
+```
+```php
 once(fn () => User::count());
 ```
 ```rust
@@ -546,6 +691,7 @@ pub fn profile_url(user: &User) -> laravel::Result<String> { laravel::url::route
   - `tokio::spawn` loses context → use `laravel::task::spawn`.
   - Context values are logged with every log line (non-hidden), cleared at request end, propagated into dispatched queued jobs.
   - `once` is per-request memo; caches errors too; return must be `Clone` (wrap large values in `Arc`).
+  - `on_finish` runs when the request, command or job ends, **before** the response is sent. PHP's `terminating` runs after; for that use `task::background`.
   - Request/session are never globals: take `Request`/`Session` as handler args.
 
 ## Packages / service providers  (docs: packages.md)
@@ -590,7 +736,7 @@ fn register(&self, app: &mut Registrar) {
     app.routing().web(|route| { route.get("/inspire", inspire); });
     app.views().namespace("inspire", laravel::embed!("resources/views"));
     app.routing().assets("inspire", laravel::embed!("public"));   // served at /vendor/inspire/<path>
-    app.migrations().add(laravel::db::migrations!("database/migrations"));
+    app.migrations().add(migrations());   // module level: laravel::db::migrations!(fn migrations = "database/migrations");
     app.commands().add::<ListQuotes>();
     app.schedule().command("billing:sync-invoices").daily_at("08:00");
     app.middleware().web(|web| { web.append(AddInspiration); });
@@ -600,7 +746,8 @@ fn register(&self, app: &mut Registrar) {
 ```
 - Registrar builders ↔ app callbacks: `routing()`↔`with_routing`, `middleware()`↔`with_middleware`, `views()`↔`with_views`, `events()`↔`with_events`, `commands()`↔`with_commands`, `schedule()`↔`with_schedule`, `ticks()`↔`with_ticks`, `errors()`↔`with_errors`, `logging()`↔`with_logging`, `head()`↔`with_head`, `migrations()`↔`with_migrations`, `sessions()/cache()/mail()/queue()/features()`↔`with_services`.
 - Override package view: `resources/views/vendor/inspire/quote.html`; package asset: `public/vendor/inspire/`; remove package middleware: `web.remove::<AddInspiration>()`.
-- Package `Cargo.toml`: `laravel-rust = { version = "0.1", default-features = false, features = ["database"] }`; include built assets: `include = ["src/**", "resources/views/**", "dist/**", ...]`; package `build.rs` watching `database/migrations`.
+- Nested providers: `fn providers(&self, providers: &mut Providers) { providers.add(HealthServiceProvider); }`. A package's own registry: `app.builder::<T>()` returns a builder other packages can add to.
+- Package `Cargo.toml`: `laravel-rust = { version = "0.7", default-features = false, features = ["database"] }`; include built assets: `include = ["src/**", "resources/views/**", "dist/**", ...]`; package `build.rs` watching `database/migrations`.
 - Domain errors with status: `#[derive(Debug, thiserror::Error, Status)] #[error("...")] #[status(402)]`.
 - **Gotchas:**
   - No `vendor:publish`: config is env-driven Sections + `section_mut` overrides; views/assets embedded with `laravel::embed!` and overridden by placing files under `vendor/<ns>/`; migrations run from the package (no copying).
@@ -671,6 +818,7 @@ let password = console.password("Choose a password").required(true).await?;
 if !console.confirm("Create the user?").default(true).await? { return Ok(()); }
 let queue = console.choice("Which queue?", ["default", "high"]).default("default").await?;
 let roles = console.multiselect("Which roles?", ["admin", "editor", "viewer"]).default(["editor"]).await?;
+let user_id = console.search("Which user?", search_users).await?;   // query as the user types (`search` in PHP Prompts)
 // .validate(|v: &String| ..), .placeholder(..), .autocomplete([..]), .multiline(), .searchable(), Choice::new(v, "Label").hint(..)
 ```
 ```php
@@ -684,6 +832,16 @@ let spinner = console.spinner("Loading users...")?; spinner.finish("Users loaded
 console.progress_each("Deleting drafts", drafts, async |draft, mut progress| { draft.delete().await }).await?;
 let users = console.spin("Loading users...", async || User::all().await).await?;
 // progress_group for several
+```
+```php
+class ImportUsers extends Command implements Isolatable { public function isolatableId() {..} }
+use ConfirmableTrait; if (! $this->confirmToProceed()) { return 1; }
+```
+```rust
+#[command("posts:publish", isolatable)]   // adds `--isolated`; `isolated` takes the lock on every run
+#[command("feeds:sync", isolated, isolated_for = 10.minutes())]   // lock expiry, default one hour
+// command struct: fn isolatable_id(&self) -> u64
+if !console.confirm_to_proceed(force).await? { return Ok(1); }   // asks only in production
 ```
 ```php
 $this->trap([SIGTERM, SIGINT], fn () => $this->shouldKeepRunning = false);
@@ -709,6 +867,7 @@ app.command("posts:prune").sends_signal(Signal::Interrupt);
   - stdout vs stderr split: `line`/`table` → stdout; `info`/`warn`/`error`/`step`/`success`/`note`/progress → stderr (matters for test assertions).
   - Unattended: `--no-interaction`/`-n` (auto when stdin not a TTY) requires every prompt to have `.default(..)` else `PromptError::NonInteractive`.
   - Commands have context but no request/session.
+  - Isolation locks live in the default cache store: `memory` only covers one process.
   - `task::background` inside a command: command waits for it (up to `SERVER_SHUTDOWN_TIMEOUT`).
   - Commands run real side effects in tests (`key:generate` without `--show` writes `.env`).
 
@@ -799,6 +958,7 @@ Application::configure().with_ticks(|ticks, _| {
 })
 // Host::Server | Host::Worker { queues, .. } | Host::Command(..); laravel::foundation::host()
 // test: app.tick("flush-view-counts").await?;
+let sleeps = task::fake_sleep();   // Sleep::fake(); then sleeps.slept() == [1.seconds()]; .and_travel() moves the clock
 ```
 - **Gotchas:** always use `laravel::task::*` not `tokio::spawn` (context/span propagation). `background` work: no retries, lost on crash → use queues for must-succeed work; awaited on graceful shutdown. `spawn` errors are not auto-reported; dropping handle doesn't cancel. Std mutex across await won't compile.
 
@@ -845,8 +1005,9 @@ let token: String = str::random(40);
 let password: String = str::password(16);
 let id: Uuid = str::uuid();
 let ordered: Uuid = str::uuid7();
-let ulid: Ulid = str::ulid();
+let ulid: Ulid = str::ulid();     // laravel::str::Ulid
 ```
+- **ULIDs are lowercase** and a `Ulid` binds as lowercase text, the same as Laravel's `Str::ulid()` in `HasUlids`. Rows with uppercase ids stop matching on PostgreSQL and SQLite: `UPDATE .. SET id = lower(id)` with every foreign key.
 - **Gotchas:** methods are on `&str`/`String` via `Str` trait (no `Str::` static calls, no fluent `Str::of()`/`Stringable`). Unicode-char based lengths. Slicing methods borrow, transforming methods allocate.
 - **Collections:** no `Collection`/`collect()` type — use Rust `Vec` + iterators (`iter().map().filter().collect()`); grep `Collection` in src/crates: 0 public types; `Arr::`: 0 hits.
 
@@ -994,11 +1155,11 @@ route.with_head(Head::new().robots(Robots::None)).prefix("/admin").group(|route|
 - `laravel dev` = server + queue worker + Vite Plus; rebuild/restart on `src/`, `Cargo.toml`, `Cargo.lock`, `.env` changes; Vite HMR for `resources/`; view edits reload page.
 - Individual: `npm run dev:server`, `npm run dev:queue`, `npm run dev:vite`.
 - Cargo hygiene: `.cargo/config.toml` `[build] build-dir = "{cargo-cache-home}/build/laravel-rust"`; `[profile.dev] debug = "line-tables-only"`, `[profile.dev.package."*"] debug = false`.
-- Agent docs: `AGENTS.md`, `CLAUDE.md` (imports `@AGENTS.md`), `.agents/skills/{writing-laravel-rust-apps,testing-laravel-rust-apps,inertia-frontend}`; version-matched docs bundled in the `laravel-rust` crate.
+- Agent docs: `AGENTS.md`, `CLAUDE.md` (imports `@AGENTS.md`), nine skills in `.agents/skills/`: `writing-laravel-rust-apps`, `database-and-models`, `validation-and-input`, `auth-and-authorization`, `queues-and-workflows`, `inertia-frontend`, `testing-laravel-rust-apps`, `ai-sdk`, `upgrading-laravel-rust`; version-matched docs bundled in the `laravel-rust` crate.
 - **Gotchas:** `cargo clean` (no flags) wipes the shared cache for ALL Laravel apps; use `--workspace`. Rust ≥ 1.99. Herd's `laravel` binary can shadow the Laravel CLI (`laravel --version` must print `Laravel CLI`).
 
 ## Deployment  (docs: deployment.md, installation.md)
-- Single release binary `target/release/<project-name>` with migrations embedded. Ship next to it: `public/`, `resources/views/`, `storage/`, `bootstrap/ssr/` (if SSR). Start from app dir or set `APP_BASE_PATH` (process env).
+- Single release binary `target/release/<project-name>` with migrations embedded. Ship next to it: `public/`, `resources/views/`, `lang/` (if translated), `storage/`, `bootstrap/ssr/` (if SSR). Start from app dir or set `APP_BASE_PATH` (process env).
 - Prod env minimum: `APP_ENV=production`, `APP_DEBUG=false`, `APP_KEY=base64:...`, `APP_URL`, `DATABASE_URL`. Container: `SERVER_HOST=0.0.0.0`, `SERVER_PORT=8000`. `SERVER_SHUTDOWN_TIMEOUT` (20s; then 503), `SERVER_MAX_CONNECTIONS` (8192; 0 = unlimited).
 - Health check `/up` (200 once started; `.health("/up")` in `with_routing`).
 - Trust LB: `.with_middleware(|middleware, _| { middleware.trust_proxies(["10.0.0.0/8"]); })`.
@@ -1007,7 +1168,7 @@ route.with_head(Head::new().robots(Robots::None)).prefix("/admin").group(|route|
 - **Gotchas:** no PHP-FPM/opcache/`config:cache`/`route:cache`/`optimize` — compile instead. Workers run the code they were compiled with: restart on every deploy. `migrate` prompts in prod → `--force`; run from one server only.
 
 ## Documentation index  (docs: documentation.md)
-- `documentation.md` is the docs sidebar/table of contents (Getting Started, Architecture Concepts, The Basics, Frontend, Digging Deeper, Database, Models, Security, Communication, Utilities, Testing). Agents locate the installed copy with `.agents/skills/writing-laravel-rust-apps/scripts/docs-path.sh` and read `<docs>/documentation.md` first.
+- `documentation.md` is the docs sidebar/table of contents (Getting Started, Architecture Concepts, The Basics, Frontend, Digging Deeper, Database, Models, Security, Communication, Utilities, Testing). Agents locate the installed copy with `node .agents/skills/writing-laravel-rust-apps/scripts/docs-path.mjs` and read `<docs>/documentation.md` first.
 
 
 ---
@@ -1039,8 +1200,29 @@ Route::match(['get','post'], '/search', ...); Route::any('/webhooks/stripe', ...
 ```rust
 use laravel::http::Method;
 route.on(&[Method::GET, Method::POST], "/search", search::show);
-route.any("/webhooks/stripe", webhooks::stripe);
+route.any("/webhooks/stripe", webhooks::stripe);   // GET HEAD POST PUT PATCH DELETE OPTIONS
 ```
+- **`QUERY` gap:** since Laravel 13.50, `Route::any` also answers the `QUERY` method (`Router::$verbs`). Rust's `any` doesn't, and `on` with any method outside GET/HEAD/POST/PUT/PATCH/DELETE/OPTIONS/TRACE/CONNECT stops the app at startup (`Router::on`). If clients send `QUERY`, rewrite it to `POST` before routing, for those paths only, with `middleware.append(laravel::http::layer(tower::util::MapRequestLayer::new(accept_query)))`:
+```rust
+use http::{Method, Request};
+
+/// The method the client sent, for requests that `accept_query` rewrote.
+#[derive(Clone)]
+pub struct OriginalMethod(pub Method);
+
+/// The paths of the `Route::any` routes.
+const ANY: [&str; 1] = ["/hook"];
+
+/// Routes can't match `QUERY`, so send it to these as `POST`, which has the same CSRF rules in PHP.
+pub fn accept_query<B>(mut request: Request<B>) -> Request<B> {
+    if request.method().as_str() == "QUERY" && ANY.contains(&request.uri().path()) {
+        let method = std::mem::replace(request.method_mut(), Method::POST);
+        request.extensions_mut().insert(OriginalMethod(method));
+    }
+    request
+}
+```
+  CSRF then applies as in PHP, where `QUERY` needs a token too. Tested with a real server; needs the crates `http` and `tower` (feature `util`).
 ```php
 Route::redirect('/here', '/there'); Route::permanentRedirect('/here', '/there');
 Route::view('/about', 'about'); Route::inertia('/pricing', 'Pricing');
@@ -1099,6 +1281,7 @@ pub async fn show(post: Post) -> String { post.title }      // 404 if missing
 route.get("/blog/{post:slug}", posts::show);                 // custom key
 pub async fn index(post: Post, Params(params): Params<CommentParams>) -> String { .. }
 let post: Post = request.model("post").await?;               // in middleware / rules
+let post: Post = request.bound().await?;                     // same, by the model's snake_case name
 ```
 
 ### Named routes / URL generation (routes are identified by their handler)
@@ -1160,7 +1343,7 @@ resource!(photos)
 Route::fallback(...); @method('DELETE'); $request->route('account'); $request->routeIs(...)
 ```
 ```rust
-route.fallback(pages::not_found);   // default app: async || laravel::abort(404)
+route.fallback(pages::not_found);   // default app: async || laravel::abort(404). GET and HEAD only, as in PHP
 if let Some(account) = request.route("account") { .. }
 let user_id: u64 = request.route_as("user")?;
 if let Some(route) = request.current_route() { route.uri(); route.handler(); }
@@ -1175,6 +1358,8 @@ fn cors() -> Cors { Cors { paths: vec!["api/*".to_owned()], methods: Allowed::An
 - **Gotchas:**
   - No string route names: link by handler fn path (`route!`/`redirect!`), compile-checked. In templates, `route("posts::show", ..)` is a string, NOT compile-checked.
   - `where()` regex constraints replaced by the param's Rust type (enum/u64); parse failure = 404.
+  - A request to an unknown URI with another method than GET/HEAD gets a plain 404 without the fallback. To catch every method, register `route.any("/{*path}", ..)`.
+  - Under `/api` an unknown URI answers `{"message":"Not Found"}` and a wrong method `{"message":"Method Not Allowed"}`, both JSON. PHP's messages are `"The route api/x could not be found."` and a sentence listing the supported methods, so this is a parity difference unless you reshape them in `errors.respond`.
   - Static segment beats `{param}` beats `{*wildcard}` regardless of registration order.
   - Domain routes take precedence; prod rejects hosts outside `APP_URL` unless `trust_hosts`.
   - `resource!` derives URI from module name (`blog_posts` -> `/blog-posts/{blog_post}`); a folder like `admin` is treated as a parent resource, use `prefix` group instead.
@@ -1214,7 +1399,7 @@ pub async fn store(Valid(input): Valid<NewPost>) -> laravel::Result<Redirect> {
 // src/http/handlers/mod.rs
 pub mod posts;
 ```
-Extractors: model (`Post`), `Authenticated<User>`, `Auth<User>`, `Valid<T>`, `ValidRequest<T>`, `Query<T>`, `Request`, `Session`, `Params<T>`, `Inject<T>` (service), `Section<T>` (config section), `Inertia`, `RequestId`, any Axum extractor.
+Extractors: model (`Post`), `Authenticated<User>`, `Option<Authenticated<User>>` (guests get `None`), `Auth<User>`, `Valid<T>`, `ValidRequest<T>`, `Query<T>`, `Request`, `Session`, `Params<T>`, `Inject<T>` (service), `Section<T>` (config section), `Inertia`, `RequestId`, any Axum extractor.
 ```rust
 pub async fn update(
     Authenticated(mut user): Authenticated<User>,
@@ -1276,7 +1461,8 @@ route.delete("/posts/{post}", posts::destroy).middleware(ensure_role(Role::Admin
     middleware.replace(PreventRequestForgery::new().except(["webhooks/*"]));
     middleware.replace(TrimStrings::except(["secret"]));
     middleware.remove::<ConvertEmptyStringsToNull>();
-    middleware.trust_proxies(["10.0.0.0/8"]);       // or ["*"]
+    middleware.trust_proxies(["10.0.0.0/8"]);       // or ["*"]: only the proxy that calls the app, so with a CDN in front list every network
+    middleware.trust_forwarded_headers(["X-Forwarded-For", "X-Forwarded-Proto"]);   // trustProxies(headers: ..); the rest are removed
     middleware.trust_hosts(["example.com", "*.example.com"]);
     middleware.append(layer(CompressionLayer::new())); // any Tower layer: laravel::http::layer
 })
@@ -1301,6 +1487,7 @@ $request->header('X'); bearerToken(); cookie('theme'); accepts(); prefers(); wan
 ```rust
 request.path(); request.url(); request.full_url(); request.origin(); request.host();
 request.is_secure(); request.ip(); request.method() == Method::POST;
+request.ip_network();           // "2001:db8::/64" for IPv6; the unit that rate limits count
 request.resembles("admin/*");
 request.full_url_with_query([("sort", "name")]); request.full_url_without_query(["page"]);
 request.header("user-agent");   // Option<&str>
@@ -1314,7 +1501,7 @@ request.wants_json(); request.prefetch();
 $request->input('name'); $request->all(); $request->only(...); $request->json()->all();
 ```
 ```rust
-#[derive(Deserialize)]
+#[laravel::input]
 pub struct NewUser { name: String, email: String, #[serde(default)] subscribe: bool }
 let user: NewUser = request.parse()?;     // InvalidInput => redirect back / 422
 let items: Vec<Item> = request.json()?;   // top-level arrays; 400 not JSON, 422 shape
@@ -1368,7 +1555,7 @@ class StorePostRequest extends FormRequest { authorize(){return true;} rules(){r
 ```
 ```rust
 #[laravel::input(fills = Post)]    // derives Deserialize + Validate; fill struct for create!/update!
-#[validate(anyone)]                // or authenticated | authorize(PostPolicy::update, route("post"))
+#[validate(anyone)]                // or authenticated | authorize(PostPolicy::update, route("post")); `route` alone = the model's name
 pub struct StorePost {
     #[validate(required, max_length(255), unique(Post::title))]
     title: String,
@@ -1385,14 +1572,30 @@ pub async fn store(input: ValidRequest<StorePost>) -> laravel::Result<Redirect> 
 public function authorize() / rules()  // depending on user/route
 ```
 ```rust
-use laravel::validation::{Rule, Rules, ValidatesRequest};
-impl ValidatesRequest for UpdateTeam {
-    async fn authorize(request: &Request) -> laravel::Result<bool> { Ok(request.authenticated().await?) }
-    async fn rules(request: &Request, rules: Rules) -> laravel::Result<Rules> {
+use laravel::validation::{Rule, Rules};
+#[laravel::input]
+#[validate(authenticated, rules = Self::rules)]   // also with anyone / authorize(..)
+pub struct StoreOrder { #[validate(required, min_value(1))] quantity: i64 }
+impl StoreOrder {
+    async fn rules(&self, request: &Request, rules: Rules) -> laravel::Result<Rules> {
         let product: Product = request.model("product").await?;
         Ok(rules.field("quantity", [Rule::max_value(product.stock)]))   // adds, not replaces
     }
 }
+// An authorize() no attribute covers: impl laravel::validation::ValidatesRequest yourself
+// (async fn authorize(request: &Request) -> laravel::Result<bool>). `false` is a 403, also for guests.
+```
+```php
+protected function prepareForValidation() { $this->merge(['email' => strtolower($this->email)]); }
+```
+```rust
+#[transform(lowercase)] #[validate(required, email)] email: String,   // also uppercase; runs before the rules
+```
+```php
+Route::post(...)->middleware(HandlePrecognitiveRequests::class);
+```
+```rust
+route.post("/posts", posts::store).precognitive();   // request.is_precognitive() in middleware and rules
 ```
 ```php
 $request->validate([...]); Validator::make(...)->fails(); 'sometimes'; 'bail'; 'nullable'
@@ -1402,7 +1605,9 @@ let form: StorePost = request.validate().await?;
 match request.validate::<StorePost>().await {
     Err(ValidationError::Invalid(errors)) => { /* view(..).with_errors(errors).with_input(&request) */ }
     Err(ValidationError::Failed(error)) => return Err(error), Ok(f) => f }
-let form: RenameTeam = request.validate_with(|rules| rules.field("name", [Rule::unique(Team::name).ignore(team)])).await?;
+// Rules that need the request: `#[validate(authenticated, rules = Self::rules)]` on the struct, then
+// async fn rules(&self, request: &Request, rules: Rules) -> laravel::Result<Rules> {
+//     Ok(rules.field("name", [Rule::unique(Team::name).ignore(request.route_as::<i64>("team")?)])) }
 rules.field("name", (Rule::max_length(100), Rule::unique(Team::name).ignore(team)));  // tuple for builders
 use laravel::validation::Sometimes;   // 'sometimes': Sometimes<T> / Sometimes<Option<T>>
 #[validate(bail, required, max_length(255), unique(Post::title))]
@@ -1421,7 +1626,7 @@ errors.for_form("register");
 ```
 Error bags -> named forms: `#[validate(anyone, form = "login")]`; template `error("email", form="login")`, `form_errors.login.email`; hidden `_form` field; Inertia `errors.login.email`.
 
-Rules (attribute form; `Rule::<same_name>` in code): `required filled present missing prohibited accepted declined`, `string min_length max_length one_of not_one_of confirmed same different alpha alpha_num alpha_dash ascii lowercase uppercase starts_with ends_with doesnt_start_with doesnt_end_with digits digits_between min_digits max_digits`, `min_value max_value between gt gte lt lte decimal multiple_of`, `date datetime date_format("%d/%m/%Y") timezone after after_or_equal before before_or_equal date_equals after_today today_or_after before_today today_or_before`, `email url url("https") uuid uuid(7) ulid ip ipv4 ipv6 mac_address hex_color json base64 regex(r"..") not_regex`, `unique(Post::slug, ignore = user | ignore = route("team"), filter = ..)`, `exists(Category::id)` / `exists("categories", "id")`, `password` / `password(min = 12, symbols)`, `current_password`, `file image mimes("pdf","video/*") extensions("csv") min_kilobytes max_kilobytes`, `required_if required_unless required_with required_with_all required_without required_without_all required_if_accepted required_if_declined prohibited_if prohibited_unless prohibited_if_accepted prohibited_if_declined prohibits accepted_if declined_if present_if present_unless present_with present_with_all missing_if missing_unless missing_with missing_with_all`, lists `min_items max_items distinct contains doesnt_contain list each(..)`, maps `allowed_keys required_keys`, `bail`, `label = ".."`, `invalid = ".."`, `.message("..")`.
+Rules (attribute form; `Rule::<same_name>` in code): `required filled present missing prohibited accepted declined`, `string min_length max_length one_of(["a", "b"]) not_one_of([..]) confirmed same different alpha alpha_num alpha_dash ascii lowercase uppercase starts_with ends_with doesnt_start_with doesnt_end_with digits digits_between min_digits max_digits`, `min_value max_value between gt gte lt lte decimal multiple_of`, `date datetime date_format("%d/%m/%Y") timezone after after_or_equal before before_or_equal date_equals after_today today_or_after before_today today_or_before`, `email url url("https") uuid uuid(7) ulid ip ipv4 ipv6 mac_address hex_color json base64 regex(r"..") not_regex`, `unique(Post::slug, ignore = user | ignore = route("team"), filter = ..)`, `exists(Category::id)` / `exists("categories", "id")`, `password` / `password(min = 12, symbols)`, `current_password`, `file image mimes("pdf","video/*") extensions("csv") min_kilobytes max_kilobytes`, `required_if required_unless required_with required_with_all required_without required_without_all required_if_accepted required_if_declined prohibited_if prohibited_unless prohibited_if_accepted prohibited_if_declined prohibits accepted_if declined_if present_if present_unless present_with present_with_all missing_if missing_unless missing_with missing_with_all`, lists `min_items max_items distinct distinct(email) contains(["a"]) doesnt_contain([..]) list each(..)`, maps `allowed_keys required_keys`, `bail`, `label = ".."`, `invalid = ".."`, `.message("..")`.
 ```php
 'email' => ['required', new Slug]; messages(); attributes();
 ```
@@ -1443,8 +1648,20 @@ use laravel::validation::PasswordRule;   // Password::defaults()
 app.instance(PasswordRule::min(8).letters().mixed_case().numbers());   // in with_services
 ```
 - **Files:** input structs next to handlers in `src/http/handlers/*.rs`; `PasswordRule` in `src/app.rs`.
-- **Gotchas:** every validated type MUST declare `anyone`/`authenticated`/`authorize(..)`/`ValidatesRequest` or it won't compile. Field types do type validation (`u32`, `Uuid`, `IpAddr`, `Date`, `Timestamp`, `Decimal`, `Password`). `gt/gte/lt/lte/after/before` name another field, never a literal. Conditional rules reference Rust field names (compile-checked); code-added rules use wire names. `exists` field type must match column type. Passwords use `laravel::hash::Password` (never flashed). Regex is Rust syntax, no lookaround. Use `Query<T>` (`#[laravel::query]`) for lenient GET filters. Failure: web -> redirect back + flash; JSON/api -> 422 `{message, errors}`; sessionless browser -> 422 page.
-- **NOT FOUND:** `prepareForValidation`, `passedValidation`, `withValidator`/`after()` hooks, `$request->validated()`/`safe()` (the struct IS the validated data), `Rule::enum` (use enum type), `nullable` (use `Option`), `exclude_if`, `in_array`, `dimensions`, `active_url`, `size` — NOT FOUND in docs (grep of crates/http/src/validation/rules.rs: no such fns). Localized message files: NOT FOUND in docs.
+- **Gotchas:** every validated type MUST declare `anyone`/`authenticated`/`authorize(..)`/`ValidatesRequest` or it won't compile. Field types do type validation (`u32`, `Uuid`, `IpAddr`, `Date`, `Timestamp`, `Decimal`, `Password`). `gt/gte/lt/lte/after/before` name another field, never a literal. Conditional rules reference Rust field names (compile-checked); code-added rules use wire names. An array in a conditional rule means "any of these": `required_if(status, ["shipped", "delivered"])`. `after`/`before` read each field in its own `date_format`. `exists` field type must match column type. Passwords use `laravel::hash::Password` (never flashed). Regex is Rust syntax, no lookaround. Use `Query<T>` (`#[laravel::query]`) for lenient GET filters. Failure: web -> redirect back + flash; JSON/api -> 422 `{message, errors}`; sessionless browser -> 422 page.
+- **NOT FOUND:** `passedValidation`, `withValidator`/`after()` hooks, `$request->validated()`/`safe()` (the struct IS the validated data), `Rule::enum` (use enum type), `nullable` (use `Option`), `exclude_if`, `in_array`, `dimensions`, `active_url`, `size`: NOT FOUND in docs (grep of crates/http/src/validation/rules.rs: no such fns). Translated messages: see "Localization".
+
+## Localization  (docs: localization.md)
+```php
+__('Welcome back, :name!', ['name' => $user->name]); trans_choice('{1} :count comment|[2,*] :count comments', $n); App::setLocale($l); App::getLocale();
+```
+```rust
+use laravel::lang;
+lang::get!("Welcome back, :name!", name = user.name); lang::choice!(count, ":count comment", ":count comments");
+lang::set_locale(request.preferred_locale()); lang::locale();
+```
+- **Files:** `lang/es.json`, keyed by the English text. `APP_LOCALE`, `APP_FALLBACK_LOCALE`. `laravel lang:publish es` adds the framework's own messages (validation, login, pagination, mail).
+- **Gotchas:** PHP's group files (`lang/es/auth.php`, `__('auth.failed')`) don't exist: move each text to the JSON file under its English wording. That also covers `lang/*/validation.php`: custom messages and attribute names are looked up by their English text. Traditional Chinese (`zh_TW`, `zh_HK`) reads `lang/zh_Hant.json`, not `zh.json`. Plurals are an object of forms (`"one"`, `"other"`, `"=0"`) in the JSON file, not `{1}..|[2,*]..`. The files are read from disk at start, so ship `lang/` next to the binary. A queued job keeps the locale of its dispatch.
 
 ## Responses, redirects, JSON, files, streams  (docs: responses.md)
 
@@ -1505,7 +1722,7 @@ impl<T: Serialize> IntoResponse for Accepted<T> {
     fn into_response(self) -> Response { (StatusCode::ACCEPTED, Json(self.0)).into_response() }
 }
 ```
-- **Gotchas:** anything `IntoResponse`; Rust needs one return type per handler (`.into_response()`). `#[serde(skip)]` hides fields (replaces `$hidden`). Relative `File` paths resolve against base path; never build from user input. Session is saved before streaming starts: mutate session before returning `Streamed`. Inertia auto 302->303 after PUT/PATCH/DELETE. `with_header` on `Created` turns it into `Response`.
+- **Gotchas:** anything `IntoResponse`; Rust needs one return type per handler (`.into_response()`). `Streamed`/`EventStream` channels stop at their current `.await` when the client leaves: cleanup that must run goes in `task::background`. `#[serde(skip)]` hides fields (replaces `$hidden`). Relative `File` paths resolve against base path; never build from user input. Session is saved before streaming starts: mutate session before returning `Streamed`. Inertia auto 302->303 after PUT/PATCH/DELETE. `with_header` on `Created` turns it into `Response`.
 - **NOT FOUND:** API Resources (`JsonResource`, `ResourceCollection`, `whenLoaded`) — NOT FOUND in docs (grep `JsonResource|ResourceCollection`: 0 hits); use `#[derive(Serialize)]` structs / `Paginator::map`. `response()->macro`, JSONP, `redirect()->action()` (use `redirect!`) — NOT FOUND in docs.
 
 ## Views & templates (Blade -> MiniJinja)  (docs: views.md, templates.md)
@@ -1523,6 +1740,7 @@ let html = view("reports.summary", data! { month => "October" }).render()?; html
 view("posts.show", data! { post }).with_html("body", Html::raw(markdown::to_html(&post.body)));
 view("users.index", data! { users }).fragment("results");          // render one block
 view("users.index", data! { users }).fragment_if(partial, "results");
+view("entries.show", ()).with_value("entry", Value::from_object(entry));   // a template object with methods (MiniJinja `Object`)
 ```
 ```php
 View::share('k', $v);  // AppServiceProvider / View composer
@@ -1559,13 +1777,14 @@ Blade -> Jinja directive map:
 {% if error("email") %}{{ error("email") }}{% endif %} {{ old("email", user.email) }} {{ errors.email }}
 {{ session("status") }} {{ vite("resources/css/app.css") }} {{ vite_react_refresh() }} {{ head() }}
 {{ url("/about") }} {{ route("posts::show", post) }} {{ vendor_asset("inspire", "inspire.css") }} {{ feature(..) }}
+{{ __("Welcome back, :name!", name=user.name) }} {{ trans_choice(count, ":count comment", ":count comments") }}
 {% set total = orders|map(attribute="total")|sum %} {% set ns = namespace(paid=0) %}
 {{ created_at|date("%b %-d, %H:%M") }} {{ created_at|for_humans }} {{ x|compact_for_humans }} {{ debug() }}
 ```
 Globals: `app_name`, `app_url`, `errors`, `form_errors`. Error pages: `resources/views/errors/404.html`, `errors/4xx.html`, `errors/5xx.html` (receive `status`, `message`).
 - **Files:** `resources/views/**.html` (dot names), layouts `resources/views/layouts/app.html`, package overrides `resources/views/vendor/<ns>/..`.
 - **Gotchas:** undefined variable = render error (500), not empty string; use `is defined` / `|default(..)`. `{{ }}` always escapes; `|safe` or `with_html` for trusted HTML. No PHP in templates; no class components — use macros + `attributes()`. Views read from disk at runtime: ship `resources/views` with binary. Reload per render only in debug. `csrf_*`/`session()` only on web routes. Template route names are strings (rename breaks at runtime; test it).
-- **NOT FOUND:** `@stack/@push/@prepend`, `@once`, `@auth/@guest`, `@can/@cannot` (Blade directives), class-based components / named slots (`<x-slot>`), View composers/creators, `@each`, `@php`, `@env`, `__()`/`@lang` in templates — NOT FOUND in docs (jinja.rs registers only: vite, vite_react_refresh, head, url, route, attributes, vendor_asset, csrf_field, csrf_token, error, old, filters date/for_humans/compact_for_humans/js/escape/e; plus `session`, `feature` per docs).
+- **NOT FOUND:** `@stack/@push/@prepend`, `@once`, `@auth/@guest`, `@can/@cannot` (Blade directives), class-based components / named slots (`<x-slot>`), View composers/creators, `@each`, `@php`, `@env`: NOT FOUND in docs or in `crates/http/src/view/jinja.rs`, which registers the template functions.
 
 ## Inertia  (docs: inertia.md, pagination.md)
 
@@ -1624,7 +1843,7 @@ request.inertia()?.render("Billing/CardDeclined", props! { code => &error.code }
 ```
 Root view `resources/views/app.html`: `{{ vite_react_refresh() }}`, `{{ vite("resources/js/app.tsx", "resources/js/pages/" ~ page.component ~ ".tsx") }}`, `{{ inertia_head }}`, `{{ inertia }}`. SSR: `INERTIA_SSR=true` in `.env`.
 - **Files:** pages `resources/js/pages/**.tsx`, middleware `src/http/middleware` (`HandleInertiaRequests`), root `resources/views/app.html`.
-- **Gotchas:** props callbacks run after handler returns: `async move` owned captures, no borrowing locals/request. Prop key casing is literal (write `canEdit => can_edit` for camelCase). False `if` in `props!` omits key (vs `None` = null). `inertia::render` outside web group = server error. Validation errors auto-populate `errors` prop; `invalid!` too. `Redirect::with` flash is NOT `page.flash` (use `inertia::flash`). 419 handling via `errors.respond(..)` with `X-Inertia` check + `.status(303)`. `merge` props can't be live. Root view/manifest cached outside debug (restart after asset rebuild).
+- **Gotchas:** props callbacks run after handler returns: `async move` owned captures, no borrowing locals/request. Prop key casing is literal (write `canEdit => can_edit` for camelCase). False `if` in `props!` omits key (vs `None` = null). `inertia::render` outside web group = server error. Validation errors auto-populate `errors` prop; `invalid!` too. `Redirect::with` flash is NOT `page.flash` (use `inertia::flash`). An expired form (CSRF, see that section) is a 403 `TokenMismatch`: redirect Inertia visits back with `errors.render(|_: &TokenMismatch, request, _| ..)`, an `X-Inertia` check and `.status(303)`, or handle Inertia's `httpException` event in the client. `merge` props can't be live. Root view/manifest cached outside debug (restart after asset rebuild).
 - **NOT FOUND:** `Inertia::share()` outside middleware (only `share` trait method in docs) — NOT FOUND in docs. Source only: `deep_merge` (re-exported in crates/http/src/inertia/mod.rs), `without_ssr`, `preserve_fragment`, `preserve_big_integers` on page (crates/http/src/inertia/mod.rs).
 
 ## Session & flash  (docs: session.md)
@@ -1696,7 +1915,7 @@ middleware.replace(PreventRequestForgery::new().except(["stripe/*", "webhooks/*"
 middleware.replace(PreventRequestForgery::new().allow_same_site());
 route.post("/stripe/webhook", webhooks::stripe).without_middleware::<PreventRequestForgery>();
 ```
-- **Gotchas:** passes on `Sec-Fetch-Site: same-origin` first, else token (`_token`, `X-CSRF-TOKEN`, `X-XSRF-TOKEN` via `XSRF-TOKEN` cookie). Fail = 419. Token rotates on login/logout. Prefer putting webhooks in `src/routes/api.rs`.
+- **Gotchas:** passes on `Sec-Fetch-Site: same-origin` first, else token (`_token`, `X-CSRF-TOKEN`, `X-XSRF-TOKEN` via `XSRF-TOKEN` cookie). Fail = **403** with the header `X-CSRF-Error: token-mismatch`, not PHP's 419. Change a frontend that checks for 419, or answer 419 yourself: `errors.render(|_: &TokenMismatch, _request, _status| ..)` (`laravel::http::middleware::TokenMismatch`). Token rotates on login/logout. Prefer putting webhooks in `src/routes/api.rs`.
 - **NOT FOUND:** none.
 
 ## Rate limiting  (docs: rate-limiting.md, middleware.md)
@@ -1721,7 +1940,7 @@ rate_limit::attempt(&format!("messages:{}", user.id), Limit::per_minute(5)).awai
 rate_limit::check(&key, limit).await??; rate_limit::hit(&key, limit).await?; rate_limit::clear(&key).await?;
 errors.render(|error: &TooManyAttempts, request, status| { let s = error.retry_after().as_secs(); .. });
 ```
-- **Gotchas:** token-bucket, not fixed window. Same limit = shared counter unless `.bucket(..)`. Keyed by user id (session or request guard) else IP; put `Throttle` after `Authenticate::via::<ApiTokens>()`. Nested `Result` -> `??`. In queued jobs `??` releases the job (use `retry_for`). Uses default cache store (memory store not shared across processes).
+- **Gotchas:** token-bucket, not fixed window. Same limit = shared counter unless `.bucket(..)`. Keyed by user id (session or request guard) else IPv4 address or IPv6 `/64` network; login has its own limit (see "Authentication"); put `Throttle` after `Authenticate::via::<ApiTokens>()`. Nested `Result` -> `??`. In queued jobs `??` releases the job (use `retry_for`). Uses default cache store (memory store not shared across processes).
 - **NOT FOUND:** named limiters (`RateLimiter::for` + `throttle:name`; grep `RateLimiter`: 0 hits), `availableIn`/`remaining`/`retriesLeft` fns — NOT FOUND in docs (source has a `remaining()` on quota in crates/cache/src/rate_limit.rs).
 
 ## Errors / exception handler  (docs: errors.md)
@@ -1751,12 +1970,14 @@ use laravel::errors::Status;
 pub struct BookingConflict;
 // src/app.rs
 .with_errors(|errors, config| {
-    errors.status::<laravel::db::sqlx::Error>(503);
+    errors.status::<laravel::db::DatabaseError>(503);
     errors.report(|error: &PaymentError| { .. });
     errors.report_all(|error| { .. });
     errors.dont_report::<client::Error>();
     errors.render(|error: &PaymentError, request, status| { if request.wants_json() { return Some((status, Json(body)).into_response()); } None });
     errors.respond(|response, _error, _request| response.with_header("cache-control", "no-store"));
+    errors.respond(|response, error, _request| response.with_body(Json(json!({ "error": errors::public_message(error) }))));   // reshape JSON errors, keeps status and headers
+    errors.capture_backtraces(true).report_all(|error| { let frames = error.frames(); });   // stack traces in production
     errors.dont_flash(["ssn", "card.number", "card.cvc"]);
 })
 error.status(); error.is::<PaymentError>(); error.downcast_ref::<PaymentError>(); error.chain(); error.location();
@@ -1779,7 +2000,7 @@ use laravel::http::RequestId;  pub async fn show(id: RequestId) -> String { form
 ```
 ```ini
 LOG_CHANNEL=stderr,daily      # stderr | stdout | daily (storage/logs)
-LOG_LEVEL=info,app=debug,sqlx=warn   # RUST_LOG overrides
+LOG_LEVEL=info,app=debug,hyper=warn   # RUST_LOG overrides
 LOG_FORMAT=json               # text | json
 LOG_DAILY_LEVEL=warn  LOG_DAILY_DAYS=14
 ```
@@ -1790,15 +2011,15 @@ fn logging(env: &Env) -> Logging {
     Logging { channels: vec![LogChannel::stderr(), LogChannel::daily().level("warn").format(LogFormat::Json)], ..Logging::from_env(env) }
 }
 // custom sink (Monolog handler equivalent)
-.with_logging(|logging, _| { logging.layer(sentry::integrations::tracing::layer().with_filter(LevelFilter::ERROR)); })
+.with_logging(|logging, _| { logging.layer(SpanLayer::new().with_filter(LevelFilter::DEBUG)); })   // sentry::integrations::tracing
 ```
-- **Gotchas:** no `Log` facade; `tracing` macros, structured fields not interpolation. Every line auto-tagged with `request{id, method, path, route}` span (or `command`/`job`/`scheduled_task`). `X-Request-Id` echoed/preserved. Only 5xx logged by error handler. Framework targets `laravel::request` (info locally, debug otherwise), `laravel::cache`, `sqlx::query`, etc.
+- **Gotchas:** no `Log` facade; `tracing` macros, structured fields not interpolation. Every line auto-tagged with `request{id, method, path, route}` span (or `command`/`job`/`scheduled_task`). `X-Request-Id` echoed/preserved. Only 5xx logged by error handler. Framework targets `laravel::request` (info locally, debug otherwise), `laravel::cache`, `laravel::http::client`, etc.
 - **NOT FOUND:** `Log::channel('x')` per-call channel selection, `Log::stack`, custom Monolog channels/drivers (slack, syslog, papertrail) — NOT FOUND in docs (only stderr/stdout/daily + tracing layers).
 
 ## Tracing (OpenTelemetry)  (docs: tracing.md)
 
 ```toml
-laravel-rust = { version = "0.1", features = ["database-postgres", "opentelemetry"] }
+laravel-rust = { version = "0.7", features = ["database-postgres", "opentelemetry"] }
 ```
 ```ini
 OTEL_SERVICE_NAME=storefront
@@ -1813,7 +2034,7 @@ use tracing::Instrument;
 load_posts(&user).instrument(tracing::info_span!("popular_posts", user.id = user.id)).await?;
 .with_logging(|logging, _| { logging.tracer_provider(provider); })   // opentelemetry_sdk = "0.33"
 ```
-- **Gotchas:** `task::spawn` inherits span; `tokio::spawn` doesn't. W3C `traceparent` propagated to HTTP client, queued jobs, scheduler, `exec`/`shell` via `TRACEPARENT`. gRPC exporters panic (provider installed pre-Tokio). SQL literals replaced with `?`.
+- **Gotchas:** `task::spawn` inherits span; `tokio::spawn` doesn't. W3C `traceparent` propagated to HTTP client, queued jobs, scheduler, `exec`/`shell` via `TRACEPARENT`; `logging.continue_incoming_traces(false)` ignores what clients send. gRPC exporters panic (provider installed pre-Tokio). SQL literals replaced with `?`.
 - **NOT FOUND:** n/a (no PHP core equivalent; closest is Nightwatch/Telescope).
 
 ## Pagination  (docs: pagination.md)
@@ -1889,12 +2110,12 @@ use HasUuids; / use HasUlids; / $incrementing = false; $keyType = 'string';
 ```rust
 pub id: Uuid   // create generates UUIDv7;  Ulid -> ULID;  i64/i32 -> DB autoincrement;  String -> must be supplied
 ```
-- **Casts → field types:** `i8..i64`, `u8..u64`, `usize`, `f32/f64`, `Decimal` (`laravel::numeric::Decimal`), `bool`, `String`, `Vec<u8>`, `Timestamp` (`laravel::time::Timestamp`), `civil::Date/Time/DateTime` (`laravel::time::civil`), `Uuid`/`Ulid` (`laravel::str`), `IpAddr`, `Json<T>`/`serde_json::Value`/`#[derive(db::Json)]`, `#[derive(db::Enum)]`, `Vector` (`laravel::db::Vector`), `Encrypted<T>` (`laravel::crypt::Encrypted`, = `encrypted` cast), `PasswordHash` (`laravel::hash::PasswordHash`, = `hashed` cast), `RememberToken` (`laravel::auth::RememberToken`). Wrap in `Option<T>` for nullable.
+- **Casts → field types:** `i8..i64`, `u8..u64`, `usize`, `f32/f64`, `Decimal` (`laravel::numeric::Decimal`), `bool`, `String`, `Vec<u8>`, `Timestamp` (`laravel::time::Timestamp`), `civil::Date/Time/DateTime` (`laravel::time::civil`), `Uuid`/`Ulid` (`laravel::str`), `IpAddr`, `Json<T>`/`serde_json::Value`/`#[derive(db::Json)]`, `#[derive(Enum)]`, `Vector` (`laravel::db::Vector`), `Encrypted<T>` (`laravel::crypt::Encrypted`, = `encrypted` cast), `PasswordHash` (`laravel::hash::PasswordHash`, = `hashed` cast), `RememberToken` (`laravel::auth::RememberToken`). Wrap in `Option<T>` for nullable.
 ```php
 protected $casts = ['plan' => Plan::class];   // backed enum cast
 ```
 ```rust
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, db::Enum)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Enum)]
 #[serde(rename_all = "snake_case")]
 pub enum Plan { Free, Pro }        // stored as its serde name ("pro")
 #[model] pub struct Customer { pub id: i64, pub email: String, pub plan: Plan }
@@ -1919,8 +2140,8 @@ pub struct Money { pub amount: i64, pub currency: String }
 // columns total_amount/total_currency; query Order::total.amount.gt(1000), Order::total.eq(&price)
 ```
 - **Files:** `src/models/<name>.rs`, one model per file; re-exported from `src/models/mod.rs` (`pub use post::{Post, PostFactory};`).
-- **Gotchas:** `#[model]` auto-derives `Clone`, `Debug`, `Serialize` (don't derive them). Table name = snake plural of struct (`BlogPost`→`blog_posts`, `Category`→`categories`). Fields cannot be named `query`, `find`, `create`, `update`, `delete` (use `#[column("query")]`). No `$fillable`/`$guarded` (see Mass assignment). No accessor/mutator methods; derived values are plain `impl` methods or hooks. Columns are compile-time checked typed constants (`Post::votes`), comparing to the wrong type fails to compile.
-- **Timestamps:** `created_at`/`updated_at` fields (`Timestamp` or `Option<Timestamp>`) are auto-managed by `create!`/`update!`/`increment`/`decrement`; explicit values are preserved; truncated to connection time precision. Raw `db::table` / `db::query!` writes never set them. Docs conflict on model `insert` (Timestamps section says bulk `insert` doesn't; "Inserting many rows" says `insert` still sets timestamps; factory `insert()` sets them) — verify before relying on it. `$timestamps = false` = just omit the fields.
+- **Gotchas:** `#[model]` auto-derives `Clone`, `Debug`, `Serialize` (don't derive them). Table name = snake plural of struct (`BlogPost`→`blog_posts`, `Category`→`categories`). The plural rules give the same names as PHP's (`Feedback`→`feedback`, `Medium`→`media`), so only a PHP `$table` has to be carried over: `#[model(table = "user_feedback")]`, and `.references("user_feedback")` in migrations. Fields cannot be named `query`, `find`, `create`, `update`, `delete` (use `#[column("query")]`). No `$fillable`/`$guarded` (see Mass assignment). No accessor/mutator methods; derived values are plain `impl` methods or hooks. Columns are compile-time checked typed constants (`Post::votes`), comparing to the wrong type fails to compile.
+- **Timestamps:** `created_at`/`updated_at` fields (`Timestamp` or `Option<Timestamp>`) are auto-managed by `create!`/`update!`/`increment`/`decrement`; explicit values are preserved; truncated to connection time precision. Raw `db::table` / `db::query!` writes never set them. Docs conflict on model `insert` (the "Timestamps" section says bulk `insert` doesn't; "Inserting many rows" says it does; factory `insert()` sets them): verify before relying on it. `$timestamps = false` = just omit the fields.
 - **Attribute defaults:** `$attributes = [...]` → put the default in the migration (`.default(..)`) and mark the field `#[default]`.
 - **NOT FOUND:** `$fillable`/`$guarded` (replaced by fill structs); accessors/mutators (`Attribute::make`, `getXAttribute`) NOT FOUND in docs (grep accessor/mutator in src: 0 model hits); `$appends` NOT FOUND (only pagination `appends`); `$hidden`/`$visible` arrays (use `#[serde(skip)]`); `morphMap` NOT FOUND (use `#[model(morph = "..")]`); `$touches` NOT FOUND; dirty tracking `isDirty`/`getOriginal`/`wasChanged` NOT FOUND (only `Changes` in hooks/events); `firstOrNew`/`findOrNew`/`make`/`forceFill` NOT FOUND.
 
@@ -2114,6 +2335,7 @@ use laravel::model::FoundOrCreated;
 let user = User::first_or_create(cond, create!(User { name, password, .. })).found_or_created().await?;
 if let FoundOrCreated::Created(user) = &user { /* ... */ }
 let user = user.into_model();
+// both need a lookup condition; an empty one doesn't compile
 ```
 ```php
 User::insert([[...],[...]]); User::upsert($rows, ['email'], ['name']);
@@ -2238,6 +2460,7 @@ pub async fn show(post: Post) -> Page { inertia::render("Posts/Show", props! { p
 // second param of same type: request.model::<User>("friend").await?
 redirect!(posts::show, &post); route!(blog::show, &post)?;
 ```
+- **Gotchas:** as in PHP, a child with a custom key (`{post:slug}`) is scoped to its parent by default, and a child bound by id only with `scope_bindings()`. A scoped pair with no relationship between the models answers 500: add the relationship or call `.without_scoped_bindings()`.
 
 ## Relationships: declaring  (docs: model-relationships.md)
 ```php
@@ -2362,6 +2585,9 @@ User::with(['posts' => fn($q) => $q->whereNotNull('published_at')->latest()->lim
 ```rust
 User::query().with(User::posts.query(|posts| posts.filter(!Post::published_at.is_null()).order_by(Post::published_at.desc()).limit(3))).get().await?;
 // limit/offset apply per parent
+User::query().with_where(User::posts, Post::published_at.is_not_null());            // every user, only these posts
+User::query().with_required(User::posts);                                            // has() + with()
+User::query().with_required_where(User::posts, Post::published_at.is_not_null());   // withWhereHas
 ```
 ```php
 $user->load('posts'); $users->load([...]); ->loadMissing(); ->loadCount('posts'); ->loadSum('posts','votes')
@@ -2370,6 +2596,7 @@ $user->load('posts'); $users->load([...]); ->loadMissing(); ->loadCount('posts')
 user.load(User::posts.with(Post::comments)).await?;
 users.load((User::posts, User::profile)).await?;      // Vec<User>
 posts.load_missing(Post::user).await?;
+users.load_where(User::posts, Post::published_at.is_not_null()).await?;
 user.load_count(User::posts).await?; user.load_sum(User::posts, Post::votes).await?;  // load_exists/max/min/avg
 ```
 ```php
@@ -2377,7 +2604,8 @@ Post::withCount('comments')->get(); $post->comments_count; withSum('posts','vote
 ```
 ```rust
 let posts = Post::query().with_count(Post::comments).get().await?;   post.comments.count()
-Post::query().with_count(Post::comments.query(|c| c.filter(Comment::approved.eq(true))));
+Post::query().with_count_where(Post::comments, Comment::approved.eq(true));
+User::query().order_by(User::posts.sum(Post::votes).desc());   // also filter by sum/avg/min/max
 User::query().with_sum(User::posts, Post::votes).with_max(User::posts, Post::published_at);
 let votes: i64 = user.posts.sum(Post::votes);   let latest: Option<Timestamp> = user.posts.max(Post::published_at);
 User::query().with_exists((User::posts, User::profile));   user.posts.exists()
@@ -2421,6 +2649,7 @@ $post->tags()->attach([1,2]); ->detach(); ->sync($ids); ->toggle(); ->updateExis
 ```
 ```rust
 post.tags().attach(&rust).await?; post.tags().attach([&rust, &release]).await?; post.tags().attach([1, 2]).await?;
+post.tags().attach_missing([2, 3]).await?;             // syncWithoutDetaching
 post.tags().detach([1, 2]).await?;                     // returns removed count
 let changes = post.tags().sync(&input.tag_ids).await?; // model::SyncChanges { attached, detached, updated }
 post.tags().toggle([&rust, &release]).await?;
@@ -2431,7 +2660,7 @@ user.roles().sync([(1, joined!(Membership { level: "owner", expires_at: None }))
 Membership::values().fill(input).expires_at(..)     // dynamic join-row builder
 user.roles().joined().query(|r| r.order_by(Membership::created_at.desc())).paginate(15).await?;   // wherePivot/orderByPivot
 ```
-- **NOT FOUND:** `dissociate`, `saveMany`, `touches`/`$touches`, `syncWithoutDetaching` NOT FOUND in docs (grep dissociate/save_many: 0).
+- **NOT FOUND:** `dissociate`, `saveMany`, `touches`/`$touches` NOT FOUND in docs (grep dissociate/save_many: 0).
 
 ## Database: connections, raw queries, transactions  (docs: database.md)
 ```php
@@ -2449,14 +2678,17 @@ use laravel::config::{self, Env};
 #[config::section]
 fn database(env: &Env) -> Database {
     let mut database = Database::from_env(env);
-    database.add_connection("reporting", ConnectionConfig::new(env.get("REPORTING_DATABASE_URL").unwrap_or_default()).max_connections(20));
+    database.add_connection("reporting", ConnectionConfig::new(env.get::<String>("REPORTING_DATABASE_URL").unwrap_or_default()).max_connections(20));
     database
 }
-// ConnectionConfig::postgres(PgConnectOptions::new()...).initialize("SET search_path TO app, public")
-// .read(Endpoint::hosts([...])).sticky(true), .acquire_timeout(5.seconds()), .time_precision(0)
+// TLS and driver options go in the URL: ?sslmode=require, ?ssl-mode=REQUIRED, ?journal_mode=wal&busy_timeout=5000
+// .initialize("SET search_path TO app, public") runs on every new connection
+// .read(Endpoint::hosts([...])).sticky(false), .acquire_timeout(5.seconds()), .time_precision(0)
+// .password_provider(|request| async move { .. }) for passwords that expire (RDS IAM)
+// builders: laravel::config::database::{PostgresOptions, MySqlOptions, SqliteOptions, SslMode}
 ```
 ```toml
-laravel-rust = { version = "0.1", features = ["database-postgres", "database-sqlite"] }   # database-mysql
+laravel-rust = { version = "0.7", features = ["database-postgres", "database-sqlite"] }   # database-mysql
 ```
 ```php
 DB::select('select * from users where id = ?', [$id]); DB::insert(...); DB::update(...); DB::statement('drop table users'); DB::unprepared(...)
@@ -2482,8 +2714,9 @@ db::query!("SELECT email FROM subscribers").each(async |row| { Ok(()) }).await?;
 #[derive(Debug, db::FromRow)]
 struct Subscriber { id: i64, #[db(rename = "email_address")] email: String, #[db(json)] roles: Vec<String> }
 db::query!("SELECT ...").select_as::<Subscriber>().await?;   // select_one_as
-#[derive(Debug, db::Newtype)] struct Email(String);
-impl Decode for UserTimeZone { fn decode(row: &AnyRow, index: usize) -> laravel::Result<Self> { .. } }
+#[derive(Debug, Newtype)] struct Email(String);
+use laravel::db::{Decode, Row};
+impl Decode for UserTimeZone { fn decode(row: &Row, index: usize) -> laravel::Result<Self> { .. } }   // row.raw(index)? for database-only types (ltree)
 ```
 ```php
 DB::transaction(fn() => ...); DB::transaction(fn()=>..., 3); DB::afterCommit(...); DB::beginTransaction(); DB::commit(); DB::rollBack();
@@ -2494,7 +2727,8 @@ db::transaction_with_attempts(3, async |tx| { .. }).await?;    // closure must b
 db::after_commit(async move || { Ok(()) }).await
 let mut transaction = db::begin().await?; let mut sp = transaction.begin().await?; sp.rollback().await?; transaction.commit().await?;
 db::connection("reporting")?.transaction(async |tx| { .. })
-db::default_connection()?.outside_transaction()   // survives rollback
+db::default_connection()?.outside_transaction()   // survives rollback; not on SQLite, whose transactions take the write lock at once
+db::in_transaction()?;                             // DB::transactionLevel() > 0
 ```
 ```php
 DB::connection('reporting')->select(...); DB::listen(fn($q) => ...);
@@ -2509,10 +2743,10 @@ database.add_connection(shard, ConnectionConfig::new(url)); database.remove_conn
 db::listen(|query| { query.elapsed; query.sql; query.connection; query.location; query.bindings });   // in .booted(..)
 web.append(PreventStaleDatabaseReads::default());   // laravel::http::middleware
 db::is_unique_violation(&error) / is_foreign_key_violation / is_check_violation / is_lost_connection
-db::default_connection_for::<Postgres>()?.query("... $1").bind(..).select().await?; connection.acquire().await?   // native SQLx
+error.downcast_ref::<laravel::db::DatabaseError>()   // SQLSTATE and the like: as_server_error()
 ```
 - **Files:** `src/config/database.rs`, `.env`, `Cargo.toml` features, `src/app.rs` (`booted`, middleware).
-- **Gotchas:** `{var}` captures accept only names/fields (compute method calls into a variable first); empty `{...list}` errors. Raw SQL is not checked at compile time. Errors are `laravel::Error` (`?` → 500). Inside `db::transaction`, every query on that connection joins it (task-local), even without `tx`; `task::spawn` queries fail inside a transaction. Pools open lazily. Default pool 10, 30s acquire. Drop of an uncommitted `begin()` transaction rolls back.
+- **Gotchas:** `{var}` captures accept only names/fields (compute method calls into a variable first); empty `{...list}` errors. Raw SQL is not checked at compile time. Errors are `laravel::Error` (`?` → 500). Inside `db::transaction`, every query on that connection joins it (task-local), even without `tx`; `task::spawn` queries fail inside a transaction. Pools open lazily. Default pool 10, 30s acquire. Drop of an uncommitted `begin()` transaction rolls back. There is no sqlx underneath: `laravel::db::sqlx` and the `Any*` types of old examples are gone, use `Connection`, `Transaction`, `Row`. On PostgreSQL a raw placeholder without a column to infer its type from needs a cast (`{search}::text`). A query that loses its connection outside a transaction is retried once, writes included, so protect non-idempotent writes with a unique index.
 
 ## Query builder  (docs: queries.md)
 ```php
@@ -2531,7 +2765,7 @@ let users: Vec<User> = db::table("users")
 let user: Option<User> = db::table("users").find(42).await?;
 let email: Option<String> = db::table("users").filter(col("name").eq("Taylor")).value("email").await?;
 let titles: Vec<String> = db::table("posts").pluck("title").await?;
-db::table("users").find(id).await?.or_abort(404)?;
+let user: User = db::table("users").find_or_fail(id).await?;   // 404; also first_or_fail()
 db::table("roles").select(["name", "title"]).get::<(String, String)>().await?;   // tuples
 ```
 ```php
@@ -2551,8 +2785,9 @@ col("votes").between(1, 100); col("email_verified_at").is_not_null();
 col("status").eq("featured") | (col("votes").ge(50) & col("created_at").gt(since))
 col("team_id").is_distinct_from(team_id)
 db::raw!("email ~* {pattern}")
-.filter(search.role.as_deref().map(|r| col("role").eq(r)))   // None is skipped
-db::any(terms) / db::all(terms)
+.filter(col("role").eq_if_some(search.role))                  // None is skipped; also contains_if_some
+db::any(terms) / db::all(terms)                               // db::any of nothing matches no rows
+db::any_present([col("name").contains_if_some(search.name), col("email").contains_if_some(search.email)])
 ```
 ```php
 ->when($cond, fn($q) => ...); whereIn('user_id', $sub); whereExists(...); whereJsonContains; whereDate; whereYear; whereFullText
@@ -2573,7 +2808,7 @@ db::search(["title", "body"], "query builder").websearch().language("english")  
 ```rust
 .latest("created_at"); .order_by(db::random()); .unordered(); .in_order_of("status", ["escalated", "open"])
 .group_by([col("created_at").date()]).having(col("*").count().gt(100))
-.for_page(3, 15); .limit(n).offset(n); .paginate(..)
+.for_page(3, 15); .limit(n).offset(n); .without_limit().without_offset(); .paginate(..)
 ```
 ```php
 join; leftJoin; rightJoin; crossJoin; joinSub; union; unionAll
@@ -2599,6 +2834,7 @@ db::table("page_views").upsert(values! { path: "/", views: 1 }, ["path"], values
 db::table("users").filter(col("id").eq(1)).update(values! { votes: col("votes") + 1, name: "Taylor" }).await?;
 db::table("users").filter(col("id").eq(1)).increment("votes", 5).await?;   // decrement
 db::table("users").update_or_insert(values! { email: ".." }, values! { name: "Taylor", votes: 2 }).await?;
+db::table("products").update_from(db::sub(returned, "returned"), col("returned.product_id").eq(col("products.id")), values! { stock: col("products.stock") + col("returned.quantity") }).await?;   // update ... join
 db::table("users").filter(col("votes").lt(10)).delete().await?; db::table("sessions").truncate().await?;
 ```
 ```php
@@ -2606,13 +2842,13 @@ db::table("users").filter(col("votes").lt(10)).delete().await?; db::table("sessi
 ```
 ```rust
 db::table("accounts").filter(col("id").eq(id)).lock_for_update().value("balance").await?   // inside db::transaction
-.shared_lock(); .skip_locked(); .no_wait();
+.shared_lock(); .skip_locked(); .no_wait(); .lock_only(["o"]); .lock_for_no_key_update();
 db::table("events").connection("reporting").filter(..).count().await?;
 let sql = db::table("users").filter(col("votes").gt(100)).to_sql()?; sql.text();
-db::raw!(AssertSqlSafe(format!("{function}(created_at)")))   // use laravel::db::sqlx::AssertSqlSafe;
+db::raw!(AssertSqlSafe(format!("{function}(created_at)")))   // use laravel::db::AssertSqlSafe;
 fn published(query: db::Builder) -> db::Builder { query.filter(..) }   // reusable clause fns
 ```
-- **Gotchas:** queries are values (clone/store); nothing runs until `.await`. `count` → `u64`; `avg` → `Option<f64>`; `sum/min/max` → `Option<T>`. `like` = `ilike` on Postgres. Table-level update/delete can't use joins/order/limit (model queries can). Raw `.desc()` instead of `DESC` in string. Parameter limits 65,535 (PG/MySQL) / 32,766 (SQLite) — chunk inserts.
+- **Gotchas:** queries are values (clone/store); nothing runs until `.await`. `count` → `u64`; `avg` → `Option<f64>`; `sum/min/max` → `Option<T>`. `like` = `ilike` on Postgres. `truncate` on a filtered query returns an error. On MySQL an `upsert` that conflicts on a unique index you didn't name fails. Table-level update/delete can't use joins/order/limit (model queries can). Raw `.desc()` instead of `DESC` in string. Parameter limits 65,535 (PG/MySQL) / 32,766 (SQLite) — chunk inserts.
 - **NOT FOUND:** `dd()`/`dump()`/`toRawSql()` on builder NOT FOUND (only `to_sql`); `whereLike`-style named helpers beyond `like`; `chunkMap`/`eachById` NOT FOUND.
 
 ## Migrations & schema builder  (docs: migrations.md, schema.md)
@@ -2621,8 +2857,8 @@ Schema::create('posts', function (Blueprint $table) { $table->id(); $table->fore
 ```
 ```rust
 // database/migrations/2026_10_27_143000_create_posts_table.rs
-use laravel::db::AnyTransaction;
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+use laravel::db::Transaction;
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .create("posts", |table| {
             table.id();
@@ -2657,7 +2893,7 @@ tx.schema().alter("users", |table| {
 table.date("birthday").change().using(db::raw!("birthday::date"));
 tx.schema().rename("posts", "articles").await?; tx.schema().drop("articles").await?; tx.schema().drop_if_exists("drafts").await?;
 ```
-- **Column types:** `id()`, `increments`/`big_increments`/`medium_increments`/`small_increments`/`tiny_increments`, `integer`/`big_integer`/`medium_integer`/`small_integer`/`tiny_integer`, `float`, `double`, `decimal(name, total, places)`, `boolean`, `char`, `string` (`.length(n)`), `tiny_text`/`text`/`medium_text`/`long_text`, `enumeration(name, [..])` (= `enum`), `set`, `json`, `jsonb`, `date`, `time`, `time_tz`, `date_time`, `timestamp`, `timestamps()`, `soft_deletes()`, `year`, `binary`, `uuid`, `ulid`, `foreign_id`/`foreign_uuid`/`foreign_ulid`, `ip_address`, `mac_address`, `geometry`, `geography`, `vector(name, dims)`, `morphs`/`uuid_morphs`/`ulid_morphs` + `nullable_` forms, `remember_token()`.
+- **Column types:** `id()`, `increments`/`big_increments`/`medium_increments`/`small_increments`/`tiny_increments`, `integer`/`big_integer`/`medium_integer`/`small_integer`/`tiny_integer`, `float`, `double`, `decimal(name, total, places)`, `boolean`, `char`, `string` (`.length(n)`), `tiny_text`/`text`/`medium_text`/`long_text`, `enumeration(name, [..])` (= `enum`), `set`, `json`, `jsonb`, `date`, `time`, `time_tz`, `date_time`, `timestamp`, `timestamps()`, `soft_deletes()` (each also `_tz`), `year`, `binary`, `uuid`, `ulid`, `foreign_id`/`foreign_uuid`/`foreign_ulid`, `ip_address`, `mac_address`, `geometry`, `geography`, `vector(name, dims)`, `morphs`/`uuid_morphs`/`ulid_morphs` + `nullable_` forms, `remember_token()`, `raw_column(name, "ltree")`. `ip_address` is `inet` on PostgreSQL, as in PHP: read it with an `IpAddr` field, a `String` field fails.
 - **Modifiers:** `.nullable()`, `.default(v | db::raw!(..))`, `.use_current()`, `.use_current_on_update()`, `.stored_as(expr)`/`.virtual_as(expr)` (`col("price") * col("quantity")`), `.unsigned()`, `.auto_increment()`, `.starting_value(1000)`, `.length(n)`, `.precision(n)`, `.comment(..)`, `.charset`/`.collation`, `.after(col)`/`.first()`, `table.after("password", |table| {..})`, `.invisible()`, `.instant()`, `.lock(Lock::None)` (`laravel::db::schema::Lock`), `.primary()`/`.unique()`/`.index()`/`.full_text()`/`.spatial_index()`, `.online()` (CONCURRENTLY).
 - **Table options:** `table.temporary()`, `.engine("InnoDB")`, `.charset(..)`, `.collation(..)`, `.comment(..)`.
 ```php
@@ -2693,8 +2929,8 @@ tx.schema().ensure_vector_extension().await?; table.vector("embedding", 3).index
 // $withinTransaction = false
 ```
 ```rust
-use laravel::db::AnyConnection;
-pub async fn migrate(db: &AnyConnection) -> laravel::Result<()> {   // non-transactional migration
+use laravel::db::Connection;
+pub async fn migrate(db: &Connection) -> laravel::Result<()> {   // non-transactional migration
     db.query("DROP INDEX CONCURRENTLY IF EXISTS posts_slug_index").statement().await?;
     db.schema().alter("posts", |table| { table.index("slug").online(); }).await?;
     Ok(())
@@ -2706,21 +2942,24 @@ tx.query(sql).statement().await?;
 // cache/jobs/sessions table migrations (php artisan queue:table etc.)
 ```
 ```rust
-// database/migrations/0001_01_01_000001_create_cache_table.rs
-laravel::cache::tables!();   // also laravel::feature::table!(), laravel::queue::tables!(), laravel::session::table!(), laravel::workflow::tables!()
+// database/migrations/0001_01_01_000002_create_cache_table.rs
+laravel::cache::tables!();   // also laravel::feature::table!(), laravel::queue::tables!(), laravel::session::table!(), laravel::workflow::tables!(), laravel::auth::tokens_table!()
 ```
+On a database that already has PHP's tables these fail: see "Existing databases".
+
 **How migrations compile into the binary:**
 ```rust
 // src/app.rs
+laravel::db::migrations!(fn migrations = "database/migrations");   // module level; embeds every .rs directly in dir (no subdirs)
 Application::configure()
-    .with_migrations(laravel::db::migrations!("database/migrations"))   // embeds every .rs directly in dir (no subdirs)
+    .with_migrations(migrations())
     .with_schema(laravel::db::schema!("database/schema"))
 // build.rs
 fn main() { println!("cargo::rerun-if-changed=database/migrations"); println!("cargo::rerun-if-changed=database/schema"); }
-// package: app.migrations().add(laravel::db::migrations!("database/migrations")); in ServiceProvider::register
+// package: the same macro, then app.migrations().add(migrations()); in ServiceProvider::register
 ```
 - **Files:** `database/migrations/YYYY_MM_DD_HHMMSS_name.rs`, `database/schema/<connection>-schema.sql`, `src/app.rs`, `build.rs`.
-- **Gotchas:** a single `pub async fn migrate`; no `down`, no `migrate:rollback`/`reset`/`refresh`. Tracked by filename (never rename/edit a run migration). Transactional by default when taking `&mut AnyTransaction<'_>` (MySQL DDL implicit-commits: one table change per file). Each schema op runs on `.await`; call `tx.schema()` again per statement; `to_sql()` to inspect. SQLite alterations auto-rebuild the table. `timestamps()` are nullable. Index names `{table}_{columns}_{kind}`, FK names `{table}_{columns}_foreign`.
+- **Gotchas:** a single `pub async fn migrate`; no `down`, no `migrate:rollback`/`reset`/`refresh`. Tracked by filename (never rename/edit a run migration). Transactional by default when taking `&mut Transaction<'_>` (MySQL DDL implicit-commits: one table change per file). Each schema op runs on `.await`; call `tx.schema()` again per statement; `to_sql()` to inspect. SQLite alterations auto-rebuild the table. `timestamps()` are nullable. Index names `{table}_{columns}_{kind}`, FK names `{table}_{columns}_foreign`.
 - **NOT FOUND:** `down()`, `migrate:rollback`, `migrate:reset`, `migrate:refresh` NOT FOUND (docs: "forward-only: there is no down function or rollback command"). `make:model -m` NOT FOUND.
 
 ## Seeders  (docs: seeding.md)
@@ -2845,7 +3084,7 @@ impl Searchable for Post {
 use laravel::search;
 search::sync(Post::query().filter(Post::author_id.eq(author.id))).await?;   // after bulk writes; also &post or list
 search::without_syncing(async || { Ok(()) }).await?;
-// src/app.rs: app.search().embed_with(|texts: Vec<String>| async move { Ok(Vec::<Vector>::new()) });
+// src/app.rs: app.search().embed_with(|texts: Vec<String>| async move { Ok(Vec::<Vector>::new()) });   // not needed with the `ai` feature
 // custom engine: impl search::Engine (upsert, delete, search, flush, sync_index, delete_index); EngineConfig::custom("algolia"); app.search().extend("algolia", ..)
 ```
 ```ini
@@ -2853,7 +3092,7 @@ SEARCH_ENGINE=database   # meilisearch | typesense | turbopuffer | discard
 SEARCH_QUEUE=true  SEARCH_PREFIX=staging_  MEILISEARCH_HOST/KEY  TYPESENSE_HOST/PORT/PROTOCOL/API_KEY  TURBOPUFFER_API_KEY/REGION
 ```
 - **Files:** `Cargo.toml` feature `search`; `src/config/search.rs` (`laravel::config::search::Search { debounce_for, max_wait, ..Search::from_env(env) }`); `src/app.rs`; `src/testing.rs` pins `SEARCH_ENGINE=database`.
-- **Gotchas:** default engine is `database` (no external service; LIKE / full-text). Only marked fields indexed. Search filters: one field per `filter`, only `eq ne lt le gt ge is_in is_not_in`; no `&`/`|`/`!`, no SQL-only conditions (put them in `indexed`). Syncs happen after commit; sync errors are reported, not returned. Bulk writes don't sync → call `search::sync`. Semantic + `order_by` errors.
+- **Gotchas:** default engine is `database` (no external service; LIKE / full-text). Only marked fields indexed. Search filters: one field per `filter`, only `eq ne lt le gt ge is_in is_not_in`; no `&`/`|`/`!`, no SQL-only conditions (put them in `indexed`). Syncs happen after commit; sync errors are reported, not returned. Bulk writes don't sync → call `search::sync`. Semantic + `order_by` errors. Typesense filters reject `null`, and Meilisearch rejects it in range and list filters.
 - **NOT FOUND:** `toSearchableArray`, `searchableAs`, `unsearchable()`, `$model->searchable()` NOT FOUND (replaced by `#[search]` marks, `searchable(index = ..)`, `search::sync`). Algolia engine not shipped (custom engine example only).
 
 ## Testing  (docs: testing.md, + fakes from subsystem docs)
@@ -2896,7 +3135,7 @@ app.get("/").cookie("theme", "dark").await; app.get("/settings").with_cookies_fr
 app.post("/posts").form([("title", "Hello")]).follow_redirects().await.assert_ok();
 app.post("/sign-up").from("/sign-up").form([..]).await.assert_redirect_back_with_errors(&["email"]).assert_session_has_input("email", "taylor");
 ```
-- **Response assertions:** `assert_status assert_ok assert_created assert_accepted assert_no_content assert_successful assert_client_error assert_server_error assert_bad_request assert_unauthorized assert_forbidden assert_not_found assert_unprocessable assert_too_many_requests assert_internal_server_error assert_payment_required`; redirects `assert_redirect assert_found assert_moved_permanently assert_redirect_to assert_redirect_contains assert_redirect_to_route assert_redirect_to_signed_route assert_redirect_back assert_redirect_back_without_errors`; headers `assert_header assert_header_contains assert_header_present assert_header_missing assert_download`; content `assert_see assert_dont_see assert_see_in_order assert_see_html assert_dont_see_html`; validation `assert_invalid assert_valid assert_invalid_messages assert_invalid_in`; session/cookies `assert_session_has assert_session_missing assert_session_present assert_session_where assert_session_missing_input assert_cookie assert_cookie_expired assert_cookie_present assert_cookie_missing`; auth `assert_authenticated assert_authenticated_as(&user) assert_guest`; JSON `assert_json (partial) assert_exact_json assert_similar_json assert_json_path assert_json_path_where assert_json_missing_path assert_json_count assert_json_count_at assert_json_fragment assert_json_missing assert_json_structure assert_exact_json_structure assert_json_matches(|json| json.equals(..).missing(..).scope(..).etc())`; views `assert_view_is assert_view_has`; `assert_inertia().component(..).has(..)`; `assert_head().title(..)`; errors `assert_error::<E>() assert_error_where assert_reported::<E>() assert_not_reported assert_nothing_reported`. Inspect: `status() header() cookie() text() json()`.
+- **Response assertions:** `assert_status assert_ok assert_created assert_accepted assert_no_content assert_successful assert_client_error assert_server_error assert_bad_request assert_unauthorized assert_forbidden assert_not_found assert_unprocessable assert_too_many_requests assert_internal_server_error assert_payment_required`; redirects `assert_redirect assert_found assert_moved_permanently assert_redirect_to assert_redirect_contains assert_redirect_to_route assert_redirect_to_signed_route assert_redirect_back assert_redirect_back_without_errors`; headers `assert_header assert_header_contains assert_header_present assert_header_missing assert_download`; content `assert_see assert_dont_see assert_see_in_order assert_see_html assert_dont_see_html assert_see_text assert_dont_see_text assert_see_text_in_order`; validation `assert_invalid assert_valid assert_invalid_messages assert_invalid_in`; session/cookies `assert_session_has assert_session_missing assert_session_present assert_session_where assert_session_missing_input assert_cookie assert_cookie_expired assert_cookie_present assert_cookie_missing`; auth `assert_authenticated assert_authenticated_as(&user) assert_guest`; JSON `assert_json (partial) assert_exact_json assert_similar_json assert_json_path assert_json_path_where assert_json_missing_path assert_json_count assert_json_count_at assert_json_fragment assert_json_missing assert_json_structure assert_exact_json_structure assert_json_matches(|json| json.equals(..).missing(..).scope(..).etc())`; views `assert_view_is assert_view_has`; `assert_inertia().component(..).has(..)`; `assert_head().title(..)`; errors `assert_error::<E>() assert_error_where assert_reported::<E>() assert_not_reported assert_nothing_reported`. Inspect: `status() header() cookie() text() json() bytes()`.
 ```php
 $this->assertDatabaseHas('imports', ['id'=>7]); assertDatabaseMissing; assertDatabaseCount; assertDatabaseEmpty; assertModelExists; assertModelMissing; $this->seed(PostSeeder::class)
 ```
@@ -2979,7 +3218,7 @@ Application::configure().with_auth(|auth, _| { auth.session::<model::Users<User>
 #[laravel::auth::page(login)]
 pub async fn show_login() -> Page { inertia::render("auth/Login", props! {}) }
 ```
-- Variants: `login`, `home`, `reset_password`, `verification_notice`, `verify_email`.
+- Variants: `login`, `home`, `reset_password`, `verification_notice`, `verify_email`, `confirm_password`, `two_factor_challenge`.
 
 ### Login / remember me
 ```php
@@ -3001,7 +3240,14 @@ pub async fn login(auth: Auth<User>, Valid(form): Valid<Login>) -> laravel::Resu
 Auth::login($user); Auth::login($user, true);
 ```
 ```rust
-auth.login(&user).await?;           // .remember(true) also available
+auth.login(&user).await?;           // .remember(true) also available; with two-factor: .with_two_factor()
+```
+```php
+RateLimiter::tooManyAttempts($throttleKey, 5)   // LoginRequest of the starter kits
+```
+```rust
+// built in: five attempts per minute per login and client network, 429 for JSON, a field error for browsers
+auth.attempt(&form.email, &form.password).throttle(Limit::per_minute(3)).await?;   // also .by(..)
 ```
 ```php
 if (! Auth::validate($creds)) { throw ValidationException::withMessages(['email' => '...']); }
@@ -3051,15 +3297,59 @@ pub async fn logout(auth: Auth<User>, inertia: Inertia) -> laravel::Result<Redir
 }
 ```
 ```php
-Auth::logoutOtherDevices($request->password);
+Auth::logoutOtherDevices($request->password); Auth::logoutCurrentDevice(); Auth::viaRemember();
 ```
 ```rust
-#[laravel::input] #[validate(authenticated)]
-pub struct LogoutOtherDevices { #[validate(required, current_password)] password: Password }
-auth.update_password(&form.password).await?;   // also used to change the password
+auth.logout_other_devices(&form.password).await?;   // wrong password = field error on `password`
+auth.logout_current_device().await?;
+auth.via_remember();
+auth.update_password(&form.password).await?;        // change the password; also ends the other sessions
 ```
 
-### Stateless / token guard (no Sanctum)
+### Password confirmation
+```php
+Route::middleware('password.confirm')
+```
+```rust
+use laravel::auth::RequirePassword;
+route.delete("/account", account::destroy).middleware(RequirePassword::default());   // three hours; ::within(15.minutes()); JSON = 423
+#[laravel::auth::page(confirm_password)] pub async fn show() -> Page { .. }          // keep its routes outside that middleware
+auth.confirm_password(&form.password).await?; Ok(Redirect::intended(dashboard::show, ()))
+```
+
+### Personal access tokens (Sanctum's job, other format)
+For tokens that PHP already issued, read "Live Sanctum tokens" first.
+```php
+$user->createToken('cli', ['orders:read'], now()->addDays(30))->plainTextToken; $request->user()->currentAccessToken()->delete();
+Route::middleware(['auth:sanctum', 'abilities:orders:read'])   // ability:a,b
+$user->tokenCan('orders:read'); Sanctum::actingAs($user, ['orders:read']);
+```
+```rust
+// src/app.rs: .with_auth(|auth, _| { auth.session::<model::Users<User>>(); auth.tokens().prefix("acme_"); })
+// migration: laravel::auth::tokens_table!();
+use laravel::auth::{Authenticate, PersonalAccessToken, RequireScopes};
+let token = PersonalAccessToken::create(&user, "cli").scopes(["orders:read"]).expires_in(30.days()).await?;
+token.plain_text();                                   // shown once; only its hash is stored
+route.get("/orders", orders::index).middleware(Authenticate).middleware(RequireScopes::all(["orders:read"]));   // ::any
+user.token_can("orders:read"); auth.token();          // Option<PersonalAccessToken>
+PersonalAccessToken::of(&user).await?; PersonalAccessToken::revoke_all(&user).await?; token.revoke().await?;
+schedule.command("auth:prune-tokens").daily();        // sanctum:prune-expired
+app.get("/api/orders").acting_as(&user).with_scopes(["orders:read"]).await.assert_ok();
+```
+- Accepted on `api` routes, where `Authenticate` answers 401 with `WWW-Authenticate: Bearer`. Changing the password doesn't revoke tokens.
+- SPA cookies (`statefulApi()`): `middleware.stateful_api()`, your own `GET /csrf-cookie` route (`async || NoContent`) in place of `/sanctum/csrf-cookie`, `SESSION_DOMAIN`, and CORS with `credentials: true`.
+
+### Two-factor (Fortify's job)
+```rust
+// migration: table.text("two_factor").nullable();
+#[serde(skip)] pub two_factor: Option<Encrypted<TwoFactorCredentials>>,   // the derive finds the field by name
+#[laravel::auth::page(two_factor_challenge)] pub async fn show_challenge(two_factor: TwoFactor<User>) -> Page { .. }
+two_factor.challenge(&form.code).await?;              // `attempt` redirects here; JSON login answers {"two_factor": true}
+two_factor.enable().await?; two_factor.pending()?; two_factor.confirm(&form.code).await?; two_factor.disable().await?;
+```
+- Codes and recovery codes sit in one column, in another shape than Fortify's `two_factor_secret` / `two_factor_recovery_codes`: existing enrolments don't carry over by themselves.
+
+### Custom token guard
 ```php
 Auth::viaRequest('api-token', fn ($request) => User::where('api_token', hash('sha256', $request->bearerToken()))->first());
 ```
@@ -3071,13 +3361,21 @@ use laravel::container::singleton;
 pub struct ApiTokens;
 impl RequestGuard for ApiTokens {
     type User = User;
-    async fn user(&self, request: &Request) -> laravel::Result<Option<User>> {
+    async fn user(&self, request: &mut Request) -> laravel::Result<Option<User>> {
         let Some(token) = request.bearer_token() else { return Ok(None) };
         let hash = hex::encode(Sha256::digest(token));
         User::first_where(User::api_token.eq(hash)).await
     }
 }
 route.middleware(Authenticate::via::<ApiTokens>()).group(|route| { route.get("/me", users::me); });
+// .or::<OtherGuard>(), .or_session(), .optional() with Option<Authenticated<User>> (auth('api')->user() on a public route)
+```
+```php
+Event::listen(Login::class, ...); event(new Registered($user));
+```
+```rust
+use laravel::auth::events::{LoggedIn, LoginFailed, Registered};   // also LoggedOut, LoginThrottled, PasswordReset, EmailVerified, ..
+#[listener] async fn record_login(event: Event<LoggedIn<User>>) -> laravel::Result<()> { .. }
 ```
 
 ### Testing
@@ -3107,8 +3405,9 @@ async fn t(app: Application) -> laravel::Result<()> {
   - Remember-me cookie lasts 400 days. Password change invalidates all other sessions via a signed password-hash fingerprint.
   - On `api`-group routes (no session) `login`/`attempt`/`logout`/`update_password` return a server error.
   - `acting_as` bypasses request guards.
-  - Login throttling is not built into `attempt`; see rate-limiting docs.
-- **NOT FOUND:** Sanctum / personal access tokens / `HasApiTokens` (NOT FOUND in docs; grep -ri sanctum, personal_access: 0 hits); `Auth::guard($name)` multiple guards (NOT FOUND in docs; docs say single session guard); `Auth::once` / `Auth::onceBasic` / `auth.basic` middleware (NOT FOUND in docs; `basic_auth` exists only in HTTP client); `password.confirm` middleware / `RequirePassword` (NOT FOUND in docs; grep 0 hits); `Auth::viaRemember()` (NOT FOUND); auth events (`Login`, `Logout`, `Failed`) (NOT FOUND in docs).
+  - Login throttling is built into `attempt` and `validate`. Don't port a hand-written limiter next to it: both would count.
+  - `Registered` is yours to dispatch, and nothing listens to it: call `send_link` for the verification email yourself.
+- **NOT FOUND:** `Auth::guard($name)` multiple guards (NOT FOUND in docs; docs say single session guard); `Auth::once` / `Auth::onceBasic` / `auth.basic` middleware (NOT FOUND in docs; `basic_auth` exists only in HTTP client).
 
 ## Authorization  (docs: authorization.md)
 
@@ -3290,8 +3589,8 @@ verification.send_link(&user).await?;
 ```
 - Built-in mailable `laravel::auth::VerificationEmail`; template override `resources/views/vendor/laravel/auth/verify-email.html`.
 - Testing: `mail.queued::<VerificationEmail>()`, `emails[0].mailable().url`; `User::factory().unverified()`.
-- **Gotchas:** links valid 60 min, hashed against current email; tampered/expired -> 403 `InvalidSignature`; wrong user -> 403 `InvalidVerificationLink`; `RequireVerifiedEmail` lets everyone through if `User` doesn't derive `MustVerifyEmail`; JSON requests get 403; no `Verified` event in docs.
-- **NOT FOUND:** `Registered` event / `SendEmailVerificationNotification` listener (NOT FOUND in docs: call `send_link` explicitly); `EmailVerificationRequest::fulfill` (use `verify`).
+- **Gotchas:** links valid 60 min, hashed against current email; tampered/expired -> 403 `InvalidSignature`; wrong user -> 403 `InvalidVerificationLink`; `RequireVerifiedEmail` lets everyone through if `User` doesn't derive `MustVerifyEmail`; JSON requests get 403; the event is `laravel::auth::events::EmailVerified`.
+- **NOT FOUND:** `SendEmailVerificationNotification` listener (NOT FOUND in docs: call `send_link` explicitly); `EmailVerificationRequest::fulfill` (use `verify`).
 
 ## Social login (Socialite)  (docs: social-login.md)
 ```php
@@ -3315,6 +3614,7 @@ Socialite::driver('github')->scopes(['repo'])->with(['prompt' => 'select_account
 ```rust
 social::provider(Provider::GITHUB).scopes(["repo"]).redirect()
 social::provider(Provider::GOOGLE).with([("prompt", "select_account")]).redirect()
+social::provider(Provider::GITHUB).client(credentials)   // per-tenant OAuth app: laravel::config::social::Credentials, on redirect and callback
 ```
 ```rust
 match social::user(provider).await { Ok(p) => p, Err(social::Error::Denied) => return Ok(redirect!(login::show)), Err(e) => return Err(e.into()) }
@@ -3379,7 +3679,7 @@ token.uses_previous_key(); token.into_inner();                  // re-encryption
 ```
 - Env: `APP_KEY`, `APP_CIPHER` (`AES-256-CBC` default, `AES-128-CBC`, `AES-128-GCM`, `AES-256-GCM`), `APP_PREVIOUS_KEYS` (comma-separated).
 - Column type `text`.
-- **Gotchas:** `Encrypted<T>` not `Serialize`, Debug redacted -> must `#[serde(skip)]`; derefs to inner (`&str` for `Encrypted<String>`); `User::github_token.eq(..)` does not compile (only `is_null()`); undecryptable value on load fails the query naming the column; changing cipher breaks old ciphertext.
+- **Gotchas:** `Encrypted<T>` not `Serialize`, Debug redacted -> must `#[serde(skip)]`; derefs to inner (`&str` for `Encrypted<String>`); `User::github_token.eq(..)` does not compile (only `is_null()`); undecryptable value on load fails the query naming the column; changing cipher breaks old ciphertext. With the same key and cipher, `encryptString` values and the `encrypted` casts (`encrypted:array` too, as JSON) work in both directions, and `APP_PREVIOUS_KEYS` works (tested). `Crypt::encrypt($v)` serializes with PHP's format, which Rust can't read: re-encrypt those with `encryptString(json_encode($v))` in PHP first.
 - **NOT FOUND:** `DecryptException` type (errors are `laravel::Result`); `Crypt::encrypt($v, serialize: false)` (n/a).
 
 ## Cache  (docs: cache.md)
@@ -3439,7 +3739,7 @@ CACHE_STORE=database   # memory (default if unset) | database | redis | failover
 CACHE_PREFIX=          # DB_CACHE_CONNECTION, DB_CACHE_TABLE, DB_CACHE_LOCK_CONNECTION, DB_CACHE_LOCK_TABLE, REDIS_CACHE_CONNECTION, REDIS_CACHE_LOCK_CONNECTION
 ```
 ```rust
-// database/migrations/0001_01_01_000001_create_cache_table.rs
+// database/migrations/0001_01_01_000002_create_cache_table.rs
 laravel::cache::tables!();
 // src/config/cache.rs
 use laravel::config::cache::{Cache, DatabaseStore};
@@ -3454,14 +3754,14 @@ use laravel::cache::Store;
 impl Store for MemcachedStore { async fn get(..); async fn put(..); async fn add(..); async fn increment(..); async fn forget(..); async fn flush(..); /* optional: acquire_lock, release_lock, force_release_lock, refresh_lock, lock_owner, compare_and_swap */ }
 Application::configure().with_services(|app| { app.cache().extend("memcached", async |_app, _definition| Ok(MemcachedStore { server: "127.0.0.1:11211".into() })); })
 ```
-- **Files:** `src/config/cache.rs` + `mod cache;` in `src/config/mod.rs`; `database/migrations/0001_01_01_000001_create_cache_table.rs`.
+- **Files:** `src/config/cache.rs` + `mod cache;` in `src/config/mod.rs`; `database/migrations/0001_01_01_000002_create_cache_table.rs`.
 - **Gotchas:** every `put` requires a TTL (Duration helpers `10.minutes()` from prelude); values JSON-serialized, typed reads; `get` errors on type mismatch, `remember`/`flexible` treat mismatch as miss; `remember` closure returns `laravel::Result`; `flexible` closure may run after response (move/clone captures); use `laravel::task::spawn` not `tokio::spawn`; dropping a lock doesn't release it (only `get` auto-releases); `LockTimeout` renders 423; locks never fail over; flush ignores prefix; DB cache writes join open transactions; debug logs under `laravel::cache` target.
 - Testing: memory store by default, per-test isolated; use time travel for expiry.
 - **NOT FOUND:** `Cache::tags()` (NOT FOUND in docs; grep `fn tags|tagged` in cache crate: 0 hits); `Cache::forever` / `rememberForever` / `sear` (NOT FOUND; TTL mandatory); `Cache::lock()->isLocked()` docs (source only: `crates/cache/src/cache/lock.rs` `is_locked`, `is_owned`, `between_attempts`); memcached/dynamodb/file stores (NOT FOUND built-in); `cache()` helper (NOT FOUND).
 
 ## Redis  (docs: redis.md)
 ```toml
-laravel-rust = { version = "0.1", features = ["redis"] }
+laravel-rust = { version = "0.7", features = ["redis"] }
 ```
 ```php
 Redis::incr("post:$id:views"); Redis::set('name','Taylor'); Redis::get('name'); Redis::lrange('names', 5, 10);
@@ -3626,7 +3926,8 @@ Storage::copy($a,$b); Storage::move($a,$b); Storage::delete($p); Storage::files(
 ```rust
 storage::copy("reports/annual.pdf", "archive/annual.pdf").await?;    // move_to
 local.copy_to_disk(&s3, "reports/annual.pdf").await?;                // move_to_disk, copy_to_disk_as, move_to_disk_as
-storage::delete("avatars/1.png").await?;
+storage::delete("avatars/1.png").await?; storage::delete_many(&paths).await?;
+storage::path("reports/annual.pdf")?;                                // local disks only
 let reports: Vec<String> = storage::files("reports")?.try_collect().await?;   // all_files, directories, all_directories
 storage::make_directory("reports/2026").await?; storage::delete_directory("reports/2025").await?;
 storage::disk("s3")?.write_stream("exports/orders.csv", export.chunks()).await?;
@@ -3658,7 +3959,7 @@ fn filesystems(env: &Env) -> Filesystems {
 let disk = storage::fake("public")?; disk.assert_exists(&path).await;  // assert_missing, assert_contents
 app.post("/avatar").acting_as(&user).attach("avatar", Attachment::from_path("tests/fixtures/avatar.png")).await;
 ```
-- Disks: `local` (`storage/app/private`, default), `public` (`storage/app/public`, served at `/storage`), `s3`. Env: `FILESYSTEM_DISK`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION`, `AWS_BUCKET`, `AWS_ENDPOINT`, `AWS_USE_PATH_STYLE_ENDPOINT`, `AWS_URL`. Cargo feature `s3`.
+- Disks: `local` (`storage/app/private`, default), `public` (`storage/app/public`, served at `/storage`), `s3`. Env: `FILESYSTEM_DISK`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION`, `AWS_BUCKET`, `AWS_ENDPOINT`, `AWS_USE_PATH_STYLE_ENDPOINT`, `AWS_URL`, `AWS_PREFIX` (the disk's `root`). Cargo feature `s3`.
 - **Gotchas:** no `storage:link` (public disk served directly at `/storage`); paths with leading `/` or `..` -> `storage::InvalidPath`; `NotFound` from handler = 500 unless mapped to 404; `extension()` inspects bytes, never `store_as` with `client_name`; `mime_type` not for security; uploads cleaned after request; Laravel Cloud buckets auto-registered by disk name; Laravel never touches ACLs.
 - **NOT FOUND:** `Storage::append` / `prepend` (NOT FOUND in docs; no `fn append` in storage); per-file visibility `setVisibility`/`getVisibility`/`putFile(..,'public')` (NOT FOUND; visibility is per-disk/bucket); `Storage::putFile`/`putFileAs` (source only: `crates/http/src/storage.rs` `put_file`, `put_file_as`); `directoryExists` (source only: `crates/http/src/storage.rs` `directory_exists`); FTP/SFTP drivers, `Storage::extend` custom drivers (NOT FOUND in docs); `Storage::readStream` returning PHP resource (n/a).
 
@@ -3754,6 +4055,28 @@ http.sent(); http.recorded();   // Request: method(), url(), header(), has_heade
 
 ---
 
+## AI SDK  (docs: ai.md)
+```php
+class SupportAgent implements Agent, HasTools { use Promptable; public function instructions(): string {...} public function tools(): iterable {...} }
+$reply = (new SupportAgent)->forUser($user)->prompt($question); SupportAgent::fake([...]);
+```
+```rust
+use laravel::ai::{self, Agent};
+#[ai::agent(model = "claude-sonnet-5-5", instructions = "You are a concise support assistant.", tools = [lookup_order])]   // output = T for structured output
+pub struct SupportAgent;
+/// Look up an order's current status.
+#[ai::tool]
+async fn lookup_order(order_id: u64) -> laravel::Result<String> { .. }
+let response = SupportAgent.for_user(&user).prompt(question).await?;   // response.output; .stream() is an SSE response
+let fake = SupportAgent::fake().reply("It ships today.").prevent_stray_prompts();
+```
+- **Files:** `src/ai/agents/`, `src/ai/tools/`; Cargo feature `ai` (`laravel-rust = { version = "0.7", features = ["ai"] }`; the docs' `version = "1"` doesn't exist). `AI_PROVIDER` and the provider's key in `.env`.
+- **Gotchas:** stored conversations need `laravel::ai::tables!()`, whose tables have the names of PHP's `laravel/ai` (see "Existing databases"). Images, audio, transcription, embeddings and classification are in the same doc.
+- **NOT FOUND:** an MCP server (see the addenda).
+
+
+---
+
 # Part: Async & messaging
 
 ## Queues: config & drivers  (docs: queues.md)
@@ -3762,7 +4085,7 @@ http.sent(); http.recorded();   // Request: method(), url(), header(), has_heade
 ```
 ```rust
 // .env: QUEUE_CONNECTION=database|redis|sqs|cloud|sync|discard (default database)
-// Cargo.toml: laravel-rust = { version = "0.1", features = ["database-postgres", "redis"] }  // or "sqs"
+// Cargo.toml: laravel-rust = { version = "0.7", features = ["database-postgres", "redis"] }  // or "sqs"
 // src/config/queue.rs
 use laravel::config::queue::{DatabaseQueue, Queue};
 use laravel::config::{self, Env};
@@ -3781,11 +4104,11 @@ queue.failed = FailedJobs::Discard; // laravel::config::queue::FailedJobs
 php artisan queue:table / queue:failed-table / queue:batches-table
 ```
 ```rust
-// database/migrations/0001_01_01_000002_create_jobs_table.rs  (jobs, failed_jobs, job_batches, job_batch_jobs)
+// database/migrations/0001_01_01_000003_create_jobs_table.rs  (jobs, failed_jobs, job_batches, job_batch_jobs)
 laravel::queue::tables!();
 ```
-- **Files:** `src/config/queue.rs` + `mod queue;` in `src/config/mod.rs`; migration `database/migrations/0001_01_01_000002_create_jobs_table.rs`.
-- **Env:** `DB_QUEUE_CONNECTION`, `DB_QUEUE_TABLE`, `DB_QUEUE`, `REDIS_QUEUE_CONNECTION`, `REDIS_QUEUE`, `DB_QUEUE_FAILED_CONNECTION`, `DB_QUEUE_FAILED_TABLE`; SQS: `AWS_DEFAULT_REGION`, `SQS_PREFIX`, `SQS_SUFFIX`, `SQS_QUEUE`, `AWS_ENDPOINT_URL_SQS`, `SQS_OVERFLOW_ENABLED`, `SQS_OVERFLOW_STORE`; Cloud: `CLOUD_QUEUE_OVERFLOW_ENABLED`, `CLOUD_QUEUE_OVERFLOW_STORE`.
+- **Files:** `src/config/queue.rs` + `mod queue;` in `src/config/mod.rs`; migration `database/migrations/0001_01_01_000003_create_jobs_table.rs`.
+- **Env:** `DB_QUEUE_CONNECTION`, `DB_QUEUE_TABLE`, `DB_QUEUE`, `REDIS_QUEUE_CONNECTION`, `REDIS_QUEUE`, `DB_QUEUE_FAILED_CONNECTION`, `DB_QUEUE_FAILED_TABLE`; SQS: `SQS_REGION` (else `AWS_DEFAULT_REGION`), `SQS_PREFIX`, `SQS_SUFFIX`, `SQS_QUEUE`, `AWS_ENDPOINT_URL_SQS`, `SQS_OVERFLOW_ENABLED`, `SQS_OVERFLOW_STORE`; Cloud: `CLOUD_QUEUE_OVERFLOW_ENABLED`, `CLOUD_QUEUE_OVERFLOW_STORE`.
 - **Gotchas:** drivers are Cargo features (`redis`, `sqs`); `cloud` driver = Laravel Cloud managed queues (needs `sqs` feature), failed jobs live in Cloud dashboard not `failed_jobs`. No queue-key prefix on Redis: separate apps need separate Redis servers; keep queues on a different Redis DB than cache. SQS queues are not auto-created. Tests force `sync` connection.
 - **Custom driver:** implement `laravel::queue::{Driver, ReservedJob}` (`push`, `reserve`, `clear`; `queue`, `payload`, `attempts`, `renew`, `delete`, `release` returning `Reservation::Held|Lost`), register `app.queue().extend("cloudflare", async |_app, definition| ...)` in `ServiceProvider::register`, connect via `ConnectionConfig::custom("cloudflare").queue(..).settings(..)`.
 
@@ -3811,7 +4134,7 @@ impl ProcessPodcast {
 ProcessPodcast::dispatch($podcast)->onConnection('redis')->onQueue('podcasts')->delay(now()->addMinutes(10));
 ```
 ```rust
-let job_id = ProcessPodcast { podcast }.dispatch().on_connection("redis").on_queue("podcasts").delay(10.minutes()).await?;
+let job_id: Option<JobId> = ProcessPodcast { podcast }.dispatch().on_connection("redis").on_queue("podcasts").delay(10.minutes()).await?;   // None: a unique job already holds its lock
 ```
 ```php
 ProcessPodcast::dispatchSync($podcast);
@@ -3823,7 +4146,14 @@ ProcessPodcast { podcast }.dispatch_sync().await?;
 Queue::bulk([new A, new B], queue: 'notifications');
 ```
 ```rust
-queue::bulk(jobs).on_queue("notifications").await?; // use laravel::queue; returns Vec<JobId>
+queue::bulk(jobs).on_queue("notifications").await?; // use laravel::queue; returns Vec<Option<JobId>>
+```
+```php
+class ReindexProduct implements ShouldQueue, ShouldBeUnique { public $uniqueFor = 3600; public function uniqueId() { return $this->id; } }
+```
+```rust
+#[job(unique_for = 1.hours())]             // or `unique`, held until the job finishes
+impl ReindexProduct { fn unique_id(&self) -> i64 { self.product_id } async fn handle(self) -> laravel::Result<()> { .. } }
 ```
 ```php
 public $queue = 'podcasts'; public $tries = 3; public $backoff = [10, 60]; public $timeout = 120; public function retryUntil() {...}; public $maxExceptions = 3;
@@ -3842,7 +4172,7 @@ ShipOrder::dispatch($id)->onQueue('orders.fifo')->onGroup("customer-{$id}");
 ShipOrder { order_id }.dispatch().on_queue("orders.fifo").on_group(format!("customer-{}", order.customer_id)).deduplication_id(format!("ship-order-{order_id}")).await?;
 ```
 - **Files:** any module, conventionally `src/jobs/`; auto-discovered (no registration).
-- **Gotchas:** `handle(self, ...)` consumes self; args may be `Inject<T>`, `Section<T>`, `&Attempt` in any order. Default `tries = 1` (no retries), default timeout 60s. Timeout cancels at next `.await` only: put CPU/blocking work in `task::spawn_blocking`. Dispatch inside `db::transaction` defers push until commit (always "after commit", no opt-in); `dispatch_sync` runs immediately even inside tx. `delay` accepts span, `Timestamp`, `ZonedDateTime`. Relationships not serialized: `self.podcast.load(Podcast::episodes).await?`. Add new fields with `#[serde(default)]`, renames with `#[serde(alias = "...")]`; new model fields must be `Option`/`Vec`. Context values (tenant etc.) propagate to the job. Errors via `laravel::Result`, panics count as failures. SQS FIFO has no per-message delay.
+- **Gotchas:** a PHP worker and a Rust worker can't read each other's jobs (a Rust worker on PHP's `jobs` table moves every job to the failed jobs, tested): drain PHP's queues before the switch, unique jobs included, and give Rust its own table or Redis database. Unique locks need a shared cache store; jobs in a batch and `dispatch_sync` ignore them. `handle(self, ...)` consumes self; args may be `Inject<T>`, `Section<T>`, `&Attempt` in any order. Default `tries = 1` (no retries), default timeout 60s. Timeout cancels at next `.await` only: put CPU/blocking work in `task::spawn_blocking`. Dispatch inside `db::transaction` defers push until commit (always "after commit", no opt-in); `dispatch_sync` runs immediately even inside tx. `delay` accepts span, `Timestamp`, `ZonedDateTime`. Relationships not serialized: `self.podcast.load(Podcast::episodes).await?`. Add new fields with `#[serde(default)]`, renames with `#[serde(alias = "...")]`; new model fields must be `Option`/`Vec`. Context values (tenant etc.) propagate to the job. Errors via `laravel::Result`, panics count as failures. SQS FIFO has no per-message delay.
 - **Debounce (Rust-only):** `#[job(debounce_for = 30.seconds(), max_wait = 2.minutes())]` + `fn debounce_id(&self) -> i64` (needs shared cache).
 
 ## Queues: inside a job, failures, middleware  (docs: queues.md)
@@ -3926,6 +4256,7 @@ php artisan queue:work redis --queue=high,default --sleep=3 --max-jobs=1000 --ma
 ```rust
 // laravel queue:work redis --queue=high,default --concurrency=8 --sleep=3 --max-jobs=1000 --max-time=3600 --stop-when-empty
 if let Some(sizes) = queue::manager().sizes("database", "emails").await? { sizes.pending; sizes.reserved; sizes.delayed; sizes.total(); }
+queue::retry(failed_job_id).await?;        // queue:retry from code; fails while a unique lock is held
 ```
 ```rust
 // listen to worker events (laravel::queue::events)
@@ -3949,6 +4280,7 @@ queue.assert_chained::<(ShipOrder, RecordShipment, UpdateInventory)>();
 queue.assert_batched(|batch| batch.name() == Some("Import CSV") && batch.jobs().len() == 3); queue.assert_nothing_batched();
 app.job(ProcessPodcast { podcast }).await.assert_released_after(30.seconds());   // .attempt(n), assert_succeeded/released/deleted/failed/failed_with::<E>()
 app.job(ImportCsv { rows: 1..=100 }).in_batch().await.added_to_batch();         // assert_batch_cancelled()
+queue.assert_batched_job::<ImportCsv>();                                       // also _where, _times
 app.callback(ImportFinished { import_id: 7 }).total_jobs(3).then().await?;
 ```
 
@@ -4044,6 +4376,7 @@ OrderPlaced::dispatch($order->id, $user->email); event(new OrderPlaced(...));
 OrderPlaced { order_id: order.id, email: user.email.clone(), total }.dispatch().await?;
 OrderPlaced { .. }.dispatch_background()?;     // in-process task, no await, errors auto-reported, not durable
 if let Err(error) = event.dispatch().await { laravel::report(error); }
+event::has_listeners::<OrderPlaced>();         // Event::hasListeners
 ```
 ```php
 class SendReceipt implements ShouldQueue { public $connection='redis'; public $queue='emails'; public $delay=600; public $tries=3; public function shouldQueue(OrderPlaced $e) {...} public function failed(...) {...} }
@@ -4183,6 +4516,7 @@ fn reverb(env: &Env) -> Reverb {
     reverb.apps.push(admin);
     reverb
 }
+// src/app.rs: .with_reverb(|reverb, _| { reverb.middleware(ensure_proxied); })   // the app's own middleware doesn't run in front of Reverb
 ```
 - **Env:** `REVERB_SERVER_HOST`, `REVERB_SERVER_PORT` (bind; default 0.0.0.0:8080) vs `REVERB_HOST`/`REVERB_PORT` (connect); `REVERB_SERVER_PATH`, `REVERB_MAX_REQUEST_SIZE`, `REVERB_SERVER_TLS_CERT`, `REVERB_SERVER_TLS_KEY`, `REVERB_APP_ALLOWED_ORIGINS`, `REVERB_APP_PING_INTERVAL`, `REVERB_APP_ACTIVITY_TIMEOUT`, `REVERB_APP_MAX_MESSAGE_SIZE`, `REVERB_APP_MAX_CONNECTIONS`, `REVERB_APP_MAX_CHANNELS_PER_CONNECTION`, `REVERB_APP_ACCEPT_CLIENT_EVENTS_FROM=members|all|none`, `REVERB_APP_RATE_LIMITING_ENABLED`, `REVERB_APP_RATE_LIMIT_MAX_ATTEMPTS`, `REVERB_APP_RATE_LIMIT_DECAY_SECONDS`, `REVERB_APP_RATE_LIMIT_TERMINATE`.
 - **Gotchas:** built-in Reverb is local-dev only (single process, in-memory, no horizontal scaling); production = Laravel Cloud managed Reverb (just change env). Pusher protocol incl. cache channels (`cache-*`, `private-cache-*`, `presence-cache-*`). No `reverb:restart`, no Redis scaling. Run queue worker alongside (broadcasts are queued).
@@ -4225,6 +4559,7 @@ $user->notify(new InvoicePaid($invoice)); Notification::send($users, new Invoice
 notification::to(&invoice.user).queue(InvoicePaid { invoice: invoice.clone() }).delay(5.minutes()).on_queue("notifications").await?;
 notification::to(&teams).send(WeeklySummary { report }).await?;
 notification::to(teams.as_slice()).send(InvoicePaid { invoice }).await?;   // when multiple notifiable impls
+notification::to(&user).locale("es").queue(InvoicePaid { invoice }).await?;   // or preferred_locale() on Receives*
 ```
 ```rust
 // custom channel (package)
@@ -4255,7 +4590,7 @@ class OrderShipped extends Mailable { public function envelope() { return new En
 // src/mail.rs
 use laravel::mail::{Attachment, Mailable};
 #[derive(Mailable)]
-#[mail(subject = "Order #{order_id} has shipped", view = "mail.shipped", text = "mail.shipped-text")]
+#[mail(subject = "Order #{order_id} has shipped", view = "mail.shipped", text = "mail.shipped-text")]   // or subject = Self::subject
 pub struct OrderShipped { pub order_id: i64, pub url: String }        // default view: resources/views/mail/order-shipped.html
 #[derive(Mailable)]
 pub struct InvoicePaid { #[mail(to)] pub user: User, pub total: String, #[mail(attach)] pub pdf: Attachment }  // also cc, bcc, reply_to
@@ -4280,6 +4615,7 @@ mail::to(&user).cc("sales@example.com").bcc("audit@example.com").send(m).await?;
 mail::to(&order.user).send_background(OrderShipped::new(order)?)?;    // sync call, in-process, no retry
 mail::queue(InvoicePaid { user, total, pdf }).await?;                  // when #[mail(to)] set
 mail::mailer("ses").to(&customer).send(OrderShipped::new(order)?).await?;
+mail::to(&user).locale("es").queue(OrderShipped::new(order)?).tries(5).backoff([10.seconds(), 1.minutes()]).await?;
 impl From<&User> for Address { fn from(u: &User) -> Self { Address::new(&u.email).with_name(&u.name) } }
 ```
 ```php
@@ -4313,10 +4649,10 @@ Mail::fake(); Mail::assertQueued(OrderShipped::class, fn($m) => $m->hasTo('x'));
 ```rust
 let mail = mail::fake();
 mail.assert_queued_where::<OrderShipped>(|q| q.mailable().order.id == order.id && q.has_to("taylor@laravel.com") && q.queue() == "mail" && q.delay() == 10.minutes());
-// assert_sent, assert_queued, assert_sent_where, assert_sent_times, assert_queued_times, assert_not_sent, assert_nothing_sent, sent::<T>(), queued::<T>(); subject(), html(), text(), has_cc, has_bcc
+// assert_sent, assert_queued, assert_sent_to, assert_queued_to, assert_sent_where, assert_sent_times, assert_queued_times, assert_not_sent, assert_nothing_sent, sent::<T>(), queued::<T>(); subject(), html(), text(), has_cc, has_bcc
 ```
 - **Files:** `src/mail.rs`, `resources/views/mail/*.html`, overrides `resources/views/vendor/laravel/mail/{components,message,layout}.html`, `src/config/mail.rs` (`Mail::from_env`, `mail.add_mailer("marketing", Resend::new(..))`, `MailerConfig::failover(["ses","resend"])`).
-- **Env:** `MAIL_MAILER` (`log` default; `resend`, `ses` [feature `ses`], `failover`), `MAIL_FROM_ADDRESS`, `MAIL_FROM_NAME`, `MAIL_QUEUE_CONNECTION`, `MAIL_QUEUE`, `MAIL_LOGO_URL`, `RESEND_API_KEY`, `SES_CONFIGURATION_SET`.
+- **Env:** `MAIL_MAILER` (`log` default; `resend`, `ses` [feature `ses`], `failover`), `MAIL_FROM_ADDRESS`, `MAIL_FROM_NAME`, `MAIL_QUEUE_CONNECTION`, `MAIL_QUEUE`, `MAIL_TRIES` (3), `MAIL_BACKOFF` (`10,60`), `MAIL_LOGO_URL`, `RESEND_API_KEY`, `SES_CONFIGURATION_SET`.
 - **Gotchas:** NO SMTP transport bundled (write a `Transport`). Templates are Jinja-style (`{% extends %}`, macros), not Blade/Markdown; plain-text auto-generated from HTML. Mail views have no session/shared data. Rendering happens at queue time (content frozen, encrypted in payload); `send_background` not durable. Sending takes ownership (clone if needed). `build(&self)` borrows. Attachments max 25 MiB. Custom transport: `impl laravel::mail::Transport { async fn send(&self, email: &Email) -> laravel::Result<SentMessage> }`, register `app.mail().extend("postmark", ..)` + `MailerConfig::custom("postmark")`; provider options via `TransportOption` + `email.option::<T>()`.
 
 ## SMS  (docs: sms.md)
@@ -4432,13 +4768,13 @@ schedule.command("emails:send").daily().send_output_to("storage/logs/emails.log"
 ## Not available / no direct equivalent
 
 Ecosystem packages, verified by grep of `docs/`, `src/`, `crates/`, `macros/` (hits = files):
-- Livewire, Volt, Folio, Dusk, Octane, Pulse, Cashier, Sanctum, Socialite-as-package, Pennant-as-package, Nova: 0 hits in docs and source. (Social login, feature flags, search are built in; see their sections.)
+- Livewire, Volt, Folio, Dusk, Octane, Pulse, Cashier, Passport, Nova and an MCP server: no equivalent in docs or source. (API tokens, two-factor, social login, feature flags, search and the AI SDK are built in; see their sections.)
 - Horizon: 0 doc hits; no dashboard/supervisors. Telescope: 0 doc hits; appears only as a doc-comment example in `src/container/registrar.rs`.
 - Blade components / class components / named slots: 0 hits (templates are MiniJinja; see Views & templates).
 - Polymorphic relations DO exist (`#[morph]` enum + `#[model(morph = "..")]`, `morph_to` in docs) — but `morphMap` does not.
 - Soft deletes: only `Blueprint::soft_deletes()` column helper; no `SoftDeletes` model behavior (`withTrashed` 0 hits).
 - Collections: no `collect()`/`Collection` helper class; use `Vec` + iterators.
-- Generators: only `make:migration` is documented; `make:user` existed in 0.1.0 source only (`grep '"make:'`).
+- Generators: only `make:migration`.
 
 
 ### Core
@@ -4467,7 +4803,7 @@ Ecosystem packages, verified by grep of `docs/`, `src/`, `crates/`, `macros/` (h
 - Terminable middleware: grep `fn terminate` -> 0 middleware hits (only reverb).
 - Middleware aliases/priority: grep `fn priority|middleware_priority` -> 0.
 - API Resources (`JsonResource`): grep `JsonResource|ApiResource|ResourceCollection` -> 0; use Serialize structs.
-- FormRequest hooks `prepareForValidation`/`passedValidation`/`withValidator`: grep -> 0.
+- FormRequest hooks `passedValidation`/`withValidator`: grep -> 0 (`prepareForValidation`: `#[transform(..)]`, see Validation).
 - `Route::pattern` / `Route::bind`: grep `pub fn pattern(` only in redis; `pub fn bind(` only a container macro.
 - Dynamic request input (`$request->input/all/only/has/boolean`): no Request methods (grep `pub fn input(` -> macros/schedule only).
 - `RateLimiter::for` named limiters: grep `RateLimiter` -> 0.
@@ -4498,12 +4834,12 @@ Ecosystem packages, verified by grep of `docs/`, `src/`, `crates/`, `macros/` (h
 
 
 ### Auth & I/O
-- Sanctum / API tokens (`HasApiTokens`, `personal_access_tokens`): grep -ri "sanctum\|personal_access" src crates macros: 0 hits. Hand-roll a `RequestGuard`.
+- Reading Sanctum's tokens: the built-in tokens have another format and table. See "Live Sanctum tokens".
 - Gates (`Gate::define`, `Gate::allows`, `Gate::inspect`): grep `Gate` -> only unrelated (telemetry/task). Use `#[policy]` unit structs (e.g. `AdminPolicy`).
 - `can:` route middleware / `authorizeResource`: grep `Can::`: 0 hits.
 - Blade `@can`, `@auth`, `@guest`, `@feature`: no directives; pass booleans / use `feature("name")` template fn.
 - Multiple auth guards (`Auth::guard('admin')`): docs: single session guard per app.
-- `password.confirm` middleware: grep `RequirePassword|ConfirmPassword`: 0 hits.
+
 - Cache tags, `Cache::forever`, `rememberForever`: grep `fn tags|tagged|remember_forever` in crates/cache: 0 hits.
 - `Redis::throttle` / `Redis::funnel`: grep in crates/redis: 0 hits.
 - Pennant `someAreActive`/`allAreActive`/`when`: grep 0 hits.
@@ -4515,24 +4851,24 @@ Ecosystem packages, verified by grep of `docs/`, `src/`, `crates/`, `macros/` (h
 
 
 ### Async & messaging
-- Unique jobs (`ShouldBeUnique`, `uniqueFor`, `ShouldBeUniqueUntilProcessing`): NOT FOUND in docs (grep -ri "unique_for\|ShouldBeUnique" docs src crates: 0 hits). Closest: `debounce_for`/`debounce_id`, SQS FIFO `deduplication_id`, workflow `.unique(..)`.
+- `ShouldBeUniqueUntilProcessing`: NOT FOUND (`unique` holds its lock until the job finishes).
 - Built-in job middleware `WithoutOverlapping`, `ThrottlesExceptions`, `RateLimited`, `Skip`: NOT FOUND (docs say build your own over cache lock / `rate_limit::attempt`).
 - Horizon (dashboard, supervisors, balancing, tags, metrics): NOT FOUND (grep -ri horizon: only an unrelated JS bundle hit). Use `queue::manager().sizes`, `JobProcessed`/`JobFailed` events, Laravel Cloud dashboard.
 - `queue:listen`, `queue:monitor`, `queue:prune-failed`: NOT FOUND (commands list from source has none).
 - `dispatchIf`/`dispatchUnless`/`dispatchAfterResponse`, `Bus::dispatchChain`: NOT FOUND (closest `dispatch_background` for events/mail).
-- Event subscribers (`subscribe(Dispatcher $events)`), `event:list`, wildcard listeners: NOT FOUND in docs/source.
+- Event subscribers (`subscribe(Dispatcher $events)`), wildcard listeners: NOT FOUND in docs/source.
 - `ShouldDispatchAfterCommit`/`afterCommit()` opt-ins: n/a — always after-commit; opposite opt-out is `#[listener(at_dispatch)]` / `#[event(at_dispatch)]`.
 - Model broadcasting (`BroadcastsEvents` trait): NOT FOUND (grep: 0 hits).
 - Pusher/Ably broadcast drivers, `Broadcast::routes()` customization: NOT FOUND (only reverb/log/discard).
 - Notifications `database` channel (`notifications` table, `toDatabase`, `markAsRead`, `unreadNotifications`): NOT FOUND (grep "ReceivesDatabase\|read_at\|mark_as_read": 0 hits).
 - Notifications `broadcast` channel (`toBroadcast`): NOT FOUND.
 - On-demand notifications (`Notification::route('mail', ..)`, `AnonymousNotifiable`): NOT FOUND (grep "notification::route\|AnonymousNotifiable": 0). Use `mail::to("x")` / `sms::to("+1..")` directly.
-- `shouldSend`, `viaQueues`, notification `locale()`, mail `locale()`/`Mail::alwaysTo`: NOT FOUND.
+- `shouldSend`, `viaQueues`, `Mail::alwaysTo`: NOT FOUND.
 - `MailMessage` fluent builder (`->line()->action()`): NOT FOUND; notification `mail` returns a `Mailable`/`Message`.
 - SMTP / sendmail / Mailgun / Postmark / Mailtrap transports: NOT FOUND built-in (only `resend`, `ses`, `log`, `failover`; Postmark shown as a custom `Transport` example).
 - Vonage SMS: NOT FOUND (Telnyx only).
 - Scheduler `timezone()`, `runInBackground()`, `evenInMaintenanceMode()`, `pingBefore/thenPing`, `emailOutputTo`: NOT FOUND (grep "run_in_background\|even_in_maintenance\|ping_before\|email_output": 0).
-- `make:job`, `make:event`, `make:listener`, `make:mail`, `make:notification`, `make:channel` generators: NOT FOUND (source `make:` commands are only `make:migration`, `make:user`).
+- `make:job`, `make:event`, `make:listener`, `make:mail`, `make:notification`, `make:channel` generators: NOT FOUND (the only `make:` command is `make:migration`).
 
 
 ---
@@ -4576,14 +4912,14 @@ Ecosystem packages, verified by grep of `docs/`, `src/`, `crates/`, `macros/` (h
 - Compile-time typed columns (`Post::votes.gt(100)`), compile-time required-column check in `create!`/`row!`, compile-time relationship/morph target checks.
 - `create!`/`update!`/`row!`/`joined!`/`db::values!`/`db::query!`/`db::raw!` macros; `update!(post { views += 1 })` atomic increments; `update!` on queries/relations for bulk updates.
 - `Sometimes<T>` for PATCH semantics; fill structs via `#[laravel::input(fills = Model)]` with `#[fill(skip)]`/`#[fill(column = ..)]`.
-- `#[derive(db::Embed)]` multi-column value objects; `db::Newtype`; `db::Decode`.
+- `#[derive(db::Embed)]` multi-column value objects; `#[derive(Newtype)]`; `db::Decode`.
 - `FoundOrCreated` (race-safe `first_or_create` via unique index); `.except(..)` on `replicate()`.
 - Typed pivots (`#[join_row]`, `Joined<T, J>`, `.join`); `MorphKey`, `MorphType<E>` validated input; `#[has_one(of_many(col, max))]` on morph/through; filtered relationships that auto-populate on create.
 - Relationship count/aggregate as composable `Condition`s (`User::posts.count_where(..).ge(3)`, `exists_where`), `order_by(User::posts.count().desc())`.
-- `db::using_connection` (task-local tenant default), `db::after_commit`, `outside_transaction()`, `transaction_with_attempts`, runtime `DatabaseManager::add_connection/connect`, `PreventStaleDatabaseReads`, `db::is_unique_violation` helpers, native SQLx escape hatch.
+- `db::using_connection` (task-local tenant default), `db::after_commit`, `outside_transaction()`, `transaction_with_attempts`, runtime `DatabaseManager::add_connection/connect`, `PreventStaleDatabaseReads`, `db::is_unique_violation` helpers.
 - Query builder: `is_distinct_from`, `db::search` full-text, `similar_to`/`cosine_distance` vector search, `in_order_of`, `skip_locked`/`no_wait`, `insert_using`, `db::excluded`.
 - Schema: `.online()`, `.instant()`, `.lock(Lock::None)`, `vector_index`, `ensure_vector_extension`, `check` constraints, `using(..)` casts on change; framework-table macros (`laravel::queue::tables!()`).
-- Migrations embedded in binary (`migrations!`, `schema!`), non-transactional migrations by signature (`&AnyConnection`), `migrate:status` showing "pending, out of order"/"ran, not registered".
+- Migrations embedded in binary (`migrations!`, `schema!`), non-transactional migrations by signature (`&Connection`), `migrate:status` showing "pending, out of order"/"ran, not registered".
 - Seeders run at most once per run (dependency-safe), whole run in one transaction.
 - Factories: `recycle`, `insert()` bulk, `after_creating`, deterministic faker seeded per test name, cached password hashing.
 - Search: database/discard engines, `semantic()`, `hybrid().weights(..)`, embeddings via `embed_with`, debounced queued syncs with row locks.
@@ -4650,9 +4986,9 @@ Ecosystem packages, verified by grep of `docs/`, `src/`, `crates/`, `macros/` (h
 - Laravel Cloud build: `cargo build --release` + `npm ci && npm run build`; deploy: `example-app migrate --force`.
 - `cargo clean --dry-run` / `cargo clean --workspace` / `cargo clean --release` / `cargo clean` — artifact cleanup.
 - `rustup toolchain list` / `rustup toolchain remove <name>` — toolchain cleanup.
-- `.agents/skills/writing-laravel-rust-apps/scripts/docs-path.sh` — print installed docs path.
+- `node .agents/skills/writing-laravel-rust-apps/scripts/docs-path.mjs` — print installed docs path.
 - Packages: `cargo new --lib`; `cargo add laravel-rust --no-default-features`; `cargo add example-package`; `cargo add --path ../example-package`; `cargo add example-package --features pdf`; `cargo add --dev laravel-rust --no-default-features --features minijinja`; `npx vite build`; `cargo package --list`; `cargo publish`.
-- Source-only built-in command names (src/, crates/): `serve`, `list`, `help`, `key:generate`, `make:migration`, `migrate`, `migrate:fresh`, `migrate:status`, `db:seed`, `schema:dump`, `route:list`, `cache:clear`, `cache:prune`, `queue:work`/`clear`/`failed`/`flush`/`forget`/`pause`/`continue`/`restart`/`retry`/`retry-batch`/`prune-batches`, `schedule:run`/`work`/`list`/`interrupt`/`clear-cache`, `reverb:start`, `feature:purge`, `search:import`/`index`/`flush`/`delete-index`, `workflow:list`/`show`/`cancel`/`retry`/`recover`/`prune`. (`key:generate` doc-comment in crates/core says `cargo run -- key:generate`.)
+- Built-in command names (`laravel list` in the app): `serve`, `list`, `help`, `key:generate`, `make:migration`, `migrate`, `migrate:fresh`, `migrate:status`, `db:seed`, `schema:dump`, `route:list`, `event:list`, `lang:publish`, `auth:prune-tokens`, `cache:clear`, `cache:prune`, `queue:work`/`clear`/`failed`/`flush`/`forget`/`pause`/`continue`/`restart`/`retry`/`retry-batch`/`prune-batches`, `schedule:run`/`work`/`list`/`interrupt`/`clear-cache`, `reverb:start`, `feature:purge`, `search:import`/`index`/`flush`/`delete-index`, `workflow:list`/`show`/`cancel`/`retry`/`recover`/`prune`.
 
 
 ### HTTP
