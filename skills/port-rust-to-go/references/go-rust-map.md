@@ -164,7 +164,7 @@ Rust `ApplicationBuilder` methods (`rust:crate/laravel-rust/src/foundation/mod.r
 | Listener | `listeners.All = []laravel.Listener{laravel.Listen(HandleExample)}` | `#[listener]` fn, discovered |
 | Job | `jobs.All = []any{...}` | `#[derive(Queueable)]` + `#[job]` impl, discovered |
 | Migration | `migrations.All = []db.Migration{{Name: "0001_01_01_000000_create_users_table", Run: createUsersTable}}` | one `.rs` file per migration in `database/migrations/`, compiled by `migrations!(fn migrations = "database/migrations")`; name = file stem |
-| Seeder | `seeders.All = []laravel.Seeder{{Name: "database", Run: database}}` | `with_seeders` |
+| Seeder | `seeders.All = []laravel.Seeder{{Name: "database", Run: database}}` | `#[seeder(default)]` fn, discovered |
 | Service | `Services: laravel.BuildServices(services.New)` | `#[singleton]`, `#[bind]`, or `with_services` |
 | Feature flag | `Options.Features` | `#[flag]`, discovered |
 | Config section | fields on services struct / `Configure` | `#[derive(Section)]`, `#[config::section] fn` |
@@ -453,7 +453,7 @@ Rust:
 |---|---|---|
 | Missing model row, JSON | `{"message":"Not Found"}` outside debug (`go:src/web/error.go` `PublicMessage`) | ``{"message":"No query results for model `User` with the key `7`."}`` or ``"No query results for model `User`."`` (`rust:crate/laravel-rust-database/src/model/mod.rs` `first`, `fmt`) |
 | Missing row, `Error()` text in logs | `db: no row in <table> matched the query` | model-not-found message above |
-| Debug JSON extras | `error` (type) and `trace` | `type`, `file`, `line` |
+| Debug JSON extras | `error` (type) and `trace` | `error` (type), `file`, `line`, `causes` |
 | Error view data | `web.ErrorPage{Status, Title, Message}` | `status`, `message` |
 | Inertia error page | `inertia.Middleware{ErrorPage: "Error"}` | `fn error_page(&self) -> Option<&str>` on the middleware impl |
 | Server error log | slog line with `location=` and `type=` | JSON `error{type,location,causes}` |
@@ -789,7 +789,7 @@ impl ServiceProvider for Billing {
 | `.env` with duplicate keys | DIFFERENT value (last -> first wins) | DIFFERENT value (first -> last wins) | rust:crate/laravel-rust-core/src/config/dotenv.rs `export`; go godotenv |
 | `APP_BASE_PATH` set in `.env` | ignored by Rust | honoured by Go | go:docs/configuration.md; rust:docs/configuration.md |
 | `QUEUE_CONNECTION` unset, no `DATABASE_URL` | `sync` -> `database` | `database` -> `sync` | rust config/queue.rs `Queue`; go:docs/configuration.md |
-| SQLite `DATABASE_URL` default | path changes (`storage/database.sqlite` -> `storage/app/database.sqlite`) | reverse | go:docs/database.md; rust:docs/database.md |
+| SQLite path in the docs (both skeletons select PostgreSQL) | path changes (`storage/database.sqlite` -> `storage/app/database.sqlite`) | reverse | go:docs/database.md; rust:docs/database.md |
 | Database selection | add `DB_CONNECTION` + cargo feature | add `Options.Drivers`, remove `DB_CONNECTION` from `.env` | same |
 | Core env defaults (`APP_*`, `SESSION_*`, `CACHE_STORE`, `SERVER_*`, `LOG_CHANNEL`) | same | same | both configuration.md |
 | Test env overrides | same list | same list | go:app/tests/tests.go; rust:app/src/testing.rs |
@@ -821,7 +821,7 @@ NOT FOUND in Rust (present in Go):
 - Package-registered auth guards (Rust packages cannot register guards, `rust:docs/packages.md`).
 
 NOT FOUND in Go (present in Rust):
-- Attribute discovery (`#[command]`, `#[listener]`, `#[job]`, `#[singleton]`, `#[bind]`, `#[flag]`, `#[schedule::tasks]`, `#[derive(Section)]`); Go needs explicit lists.
+- Attribute discovery (`#[command]`, `#[listener]`, `#[job]`, `#[seeder]`, `#[singleton]`, `#[bind]`, `#[flag]`, `#[schedule::tasks]`, `#[derive(Section)]`); Go needs explicit lists.
 - Lazy container with `bind`/`singleton_as`/trait bindings and `swap_as`.
 - `laravel::prelude`.
 - Typed config sections (`#[env(..)]`). A missing `env.Require` stops the startup in Go too.
@@ -1644,6 +1644,7 @@ NOT FOUND in Rust (present in Go):
 
 NOT FOUND in Go (present in Rust):
 - Handler-identified routes: `route!`, `redirect!`, `Redirect::route(handler, ..)`.
+- Automatic scoping of a nested child to its parent (use `model.Related`, 1.3).
 - `resource!` options `.shallow()`, `.middleware_for(..)`, `.without_middleware_for::<T>(..)`.
 - 415 Unsupported Media Type from the `Json<T>` extractor.
 - Mandatory authorization on validated input (`anyone`/`authenticated`/`authorize(..)`).
@@ -1658,7 +1659,7 @@ NOT FOUND in Go (present in Rust):
 
 # C. Data (database, queries, models, relationships, schema, migrations, factories, seeding, pagination, search, redis)
 
-Headline answer to "can the ported app run against the existing production database unchanged?": **yes on PostgreSQL and MySQL/MariaDB**, provided migration names are kept identical and the target is configured with the source's framework table names. **On SQLite, mostly yes, but timestamp text format differs**, so rows written by the two frameworks sort and compare differently (section 6.2). What the rows hold (sessions, two-factor, queue payloads) is in section D. Neither framework's framework-owned tables are compatible with a **PHP** Laravel database (timestamps instead of unix-int columns; section 9.3).
+Headline answer to "can the ported app run against the existing production database unchanged?": **yes on PostgreSQL and MySQL** (MariaDB was not tried), provided migration names are kept identical and the target is configured with the source's framework table names. **On SQLite, mostly yes, but timestamp text format differs**, so rows written by the two frameworks sort and compare differently (section 6.2). What the rows hold (sessions, two-factor, queue payloads) is in section D. Neither framework's framework-owned tables are compatible with a **PHP** Laravel database (timestamps instead of unix-int columns; section 9.3).
 
 ---
 
@@ -1672,7 +1673,7 @@ Headline answer to "can the ported app run against the existing production datab
 | Default connection name | `DB_CONNECTION`, and the app doesn't boot when that name isn't in `cfg.Database.Connections`; leave it unset for a single `DATABASE_URL` | `DB_CONNECTION` (via `Database::from_env(env)`), `postgres` in the skeleton's `.env.example` |
 | Pool size | `DB_MAX_CONNECTIONS` (default 10) | `ConnectionConfig::new(url).max_connections(20)`; `acquire_timeout` default 30 s |
 | Named connections | `cfg.Database.Connections map[string]config.Connection{URL, MaxConnections, TimePrecision, WriteURL, ReadHosts, Sticky}` | `database.add_connection("reporting", ConnectionConfig::new(url))` in `src/config/database.rs` `#[config::section]` |
-| PgBouncer and other transaction-mode poolers (run) | `?default_query_exec_mode=exec` in `DATABASE_URL` | `?statement_cache_capacity=0`. Change it when you copy the URL: Rust ignores Go's parameter without a word, and Go fails every query with Rust's |
+| PgBouncer and other transaction-mode poolers (parameters run on PostgreSQL 18, without a pooler) | `?default_query_exec_mode=exec` in `DATABASE_URL` | `?statement_cache_capacity=0`. Change it when you copy the URL: Rust ignores Go's parameter without a word, and Go fails every query with Rust's |
 | Time precision | `DB_TIME_PRECISION`, default microseconds (`go:src/config/database.go` `databaseFromEnv`) | `DB_TIME_PRECISION`, `.time_precision(0)` per connection |
 | Session init SQL | `cfg.Database.Init` | `.initialize(sql)` |
 | SQLite create-if-missing | file created if its directory exists: `DATABASE_URL=sqlite:storage/database.sqlite` | needs `?mode=rwc`: `sqlite://storage/app/database.sqlite?mode=rwc` |
@@ -1729,7 +1730,7 @@ let total = db::query!("SELECT COUNT(*) FROM users").scalar::<i64>().await?;
 |---|---|---|
 | JSON column | `db.JSON[T]{V: ..}`, `db.NewJSON`; API JSON encodes inner value | `#[derive(db::Json)]` / `#[db(json)]`; native JSON on PG/MySQL, text on SQLite; `db::Json<T>` wraps your own type |
 | UUID | `uuid.UUID`, **bound as text on every driver** | `laravel::str::Uuid`, **native `uuid` on Postgres**, text elsewhere |
-| ULID / IP | ULID string tag; `netip.Addr` as text | `Ulid` as text (both generate lowercase); `IpAddr`, for `inet` and text columns |
+| ULID / IP | ULID string tag; `netip.Addr` as text | `Ulid` as text, always bound in lowercase (both generate lowercase); `IpAddr`, for `inet` and text columns |
 | Decimal | `numeric.Decimal` (JSON string, `go:src/numeric/numeric.go` `MarshalJSON`) | decimal type serializes as JSON string |
 | Date only | `date.Date` | `civil::Date` |
 | Enum | string type | `#[derive(Enum)]` uses serde names |
@@ -1995,7 +1996,7 @@ Evidence: `go:docs/model-relationships.md`, `go:src/model/load.go`; `rust:docs/m
 
 Evidence: `go:src/db/schema_grammar.go` `columnType`; `rust:crate/laravel-rust-database/src/db/schema/compile.rs` `column_type`.
 
-The DDL differences only matter for columns created **after** the port. Existing columns keep their types; both frameworks read and write `inet` and `varchar` IP columns (`netip.Addr`, `IpAddr`). Two PostgreSQL columns need a check first. Rust binds a `Ulid` as text, and PostgreSQL can't use an index on a Go-made `char(26)` column for that comparison: look at the query plan on a large table. Rust has no `macaddr` type: test a Go-made `macaddr` column before you rely on it (not run).
+The DDL differences only matter for columns created **after** the port. Existing columns keep their types; both frameworks read and write `inet` and `varchar` IP columns (`netip.Addr`, `IpAddr`). Two PostgreSQL columns need a check first. Rust binds a `Ulid` as text, and PostgreSQL can't use an index on a Go-made `char(26)` column for that comparison: look at the query plan on a large table. It also binds in lowercase, so on PostgreSQL and SQLite it doesn't find keys that are stored in uppercase (run on SQLite): keep such a column a `String` in Rust, which finds them. Rust has no `macaddr` type: test a Go-made `macaddr` column before you rely on it (not run).
 
 ### 6.2 Timestamp bytes per driver
 
@@ -2012,8 +2013,8 @@ Consequences on SQLite after a cutover:
 - `ORDER BY created_at` interleaves wrongly: at the same date, `'2026-12-02 ...'` (Go row) sorts before `'2026-12-02T...'` (Rust row) regardless of time, because `' '` (0x20) < `'T'` (0x54).
 - `WHERE created_at > ?` with a Rust-bound value against Go-written rows (and vice versa) compares text, not time.
 - Equality on a timestamp never matches across the two formats.
-- The framework's own tables are hit too (run): the other side's same-day cache locks count as expired, Rust runs a delayed Go job at once, and a Go worker leaves due Rust jobs waiting until the next UTC day.
-- Options: read columns shared with Go-written history as civil `DateTime` in Rust (space format, no zone); or move the data to PostgreSQL or MySQL first; or rewrite the old values once. A rewrite changes the user's data: it is their decision, tried on a copy first. Never put it in a migration that runs by itself. Postgres/MySQL need nothing.
+- The framework's own tables are hit too (run): to Rust, every Go expiry later the same UTC day has passed. Rust ignores Go's cache locks, runs a delayed Go job at once, and deletes live rows: its automatic pruning empties Go's entries out of `cache`, whatever their `CACHE_PREFIX`, and `auth:prune-tokens --hours=0` deletes valid tokens. Keep the default of 24 hours while Go-written expiries exist. In the other direction nothing is lost: Go keeps expired rows longer and leaves due Rust jobs waiting until the next UTC day.
+- Options: read columns shared with Go-written history as civil `DateTime` in Rust (space format, no zone; `=` can still miss, because Go trims the zeros that Rust keeps in a fraction); or move the data to PostgreSQL or MySQL first; or rewrite the old values once. A rewrite changes the user's data: it is their decision, tried on a copy first. Never put it in a migration that runs by itself. Postgres/MySQL need nothing.
 
 ### 6.3 Other column formats
 
@@ -2064,7 +2065,7 @@ tx.schema().create("posts", |table| {
 | Column lists | variadic strings | arrays |
 | Enum | `Enum(name, vals...)` | `enumeration(name, [..])` |
 | Drop unique | `DropUnique("users_email_unique")` (index name only) | `drop_unique(["email"])` (columns or name) |
-| Foreign by uuid | `Foreign("col").References(..)` | `foreign_uuid("team_uuid").references("teams").column("uuid")` |
+| Foreign by uuid | `ForeignUUID("team_uuid").References("teams", "uuid")` | `foreign_uuid("team_uuid").references("teams").column("uuid")` |
 | Change type with cast | `.Using("birthday::date")` (string) | `.using(db::raw!("birthday::date"))` |
 | Raw default | `db.Raw("(current_date)")` | `db::raw!("current_date")` |
 | Generated column | `StoredAs("price * quantity")` (string) | `stored_as(col("price") * col("quantity"))` |
@@ -2118,10 +2119,10 @@ laravel::db::migrations!(fn migrations = "database/migrations");
 | Discovery | explicit slice | macro scans directory, **subdirectories not scanned** |
 | Non-transactional | `NoTransaction: true` | signature takes `&Connection` |
 | Down / rollback | **none** (forward-only) | **none** (forward-only) |
-| Commands | `migrate`, `migrate:status`, `migrate:fresh [--seed] [--seeder=]`, `--database`, `--force` | same set |
+| Commands | `migrate`, `migrate:status`, `migrate:fresh [--seed] [--seeder=]`, `--database`, `--force`; `migrate` and `migrate:fresh` also take `--schema-path`, `--schema-only` | same set |
 | Production prompt | `--force` needed when `APP_ENV` is production or unset | same |
 | Concurrency lock | **yes**: PG advisory lock, MySQL named lock (needs >= 2 pool connections), SQLite write lock (`go:src/db/migrate.go` `migrationsTable`) | **no**: "does not acquire a distributed lock" (`rust:docs/migrations.md`) |
-| Schema dump | `schema:dump [--prune] [--path] [--without-migration-data] [--schema-path] [--schema-only]` | same flags |
+| Schema dump | `schema:dump [--prune] [--path] [--without-migration-data]` | same flags |
 | Dump filename | `database/schema/<connection>-schema.sql`, default connection = `default-schema.sql` | named after the connection, e.g. `postgres-schema.sql` |
 
 ### 8.2 The `migrations` table (identical)
@@ -2169,7 +2170,7 @@ Rust macros: `rust:crate/laravel-rust-database-macros/src/tables.rs`.
 |---|---|---|---|---|---|
 | `migrations` | id, migration, batch | yes | yes | yes | names must match |
 | `cache` | key string PK, value mediumText, expiration **timestamp** idx | yes | table yes | table yes | JSON values are read by both, but the password reset, rate limiter and some other framework entries are not. Give the target its own `CACHE_PREFIX`, see D |
-| `cache_locks` | key PK, owner string, expiration timestamp idx | yes | yes | yes | let locks expire or clear |
+| `cache_locks` | key PK, owner string, expiration timestamp idx | yes | yes | yes | let locks expire |
 | `jobs` | id, queue, payload longText, attempts int default 0, reserved_at timestamp null, available_at timestamp, created_at timestamp, idx(queue, id) | yes | table yes | table yes | the payload format is shared, but default job names are not: drain the queue before cutover, or give the jobs explicit names (D) |
 | `failed_jobs` | id, job_id string(36) unique, connection, queue, payload longText, error longText, failed_at timestamp, idx(connection, queue, failed_at) | yes | rows readable | rows readable | `queue:failed` lists them; a retry works only for jobs with a shared name |
 | `job_batches` | id string(36) PK, name null, total_jobs, pending_jobs, failed_jobs, options longText, created_at, cancelled_at null, finished_at null | yes | yes | yes | finish batches before cutover |
@@ -2180,9 +2181,9 @@ Rust macros: `rust:crate/laravel-rust-database-macros/src/tables.rs`.
 | `workflow_*` | identical | yes | yes | yes | in-flight runs reference handler names; drain first |
 | password resets | **no table on either side**: tokens live in the cache under key `password_reset:web:<user id>` (`go:src/auth/passwords.go` `resetKey`, `rust:crate/laravel-rust/src/auth/passwords.rs` `key`) | n/a | **no** | **no** | cache entry shape differs: Go `{"signature", "created"(int64)}` (`LIFETIME`), Rust `{"hash", "created"(ms u128)}` (`Entry`); outstanding reset links die at cutover, and in Rust a Go entry answers 500 (D) |
 
-| `agent_conversations`, `agent_conversation_messages` | Go: `user_id`, `agent`, `pending_state`, `parts`, UUID message ids. Rust: `participant_type`, `participant_id`, `meta`, `payload`, integer message ids | **no** | **no** | **no** | same names, other columns (run): D, section 17 |
+| `agent_conversations`, `agent_conversation_messages` | Go: `user_id`, `agent`, `pending_state`, `parts`, UUID message ids. Rust: `participant_type`, `participant_id`, `meta`, `payload`, integer message ids | **no** | **no** | **no** | same names, other columns (run on SQLite and PostgreSQL): D, section 17 |
 
-Tested on SQLite, PostgreSQL and MySQL: except for the AI tables (compared on SQLite), the two frameworks' migrations build the same tables, and after the switch `migrate` has nothing to run.
+Tested on SQLite, PostgreSQL and MySQL: except for the AI tables, the two frameworks' migrations build the same tables, and after the switch `migrate` has nothing to run.
 
 **Configured table names.** Go helpers read the configured names (`cfg.Cache.Table`, `LockTable`, `Queue.Connections["database"].Table`, `Failed.Table`, `Batches.Table`, `Batches.JobsTable`, `Session.Table`, `Features.Table`). Rust's table macros hard-code the default names, while Rust runtime config still lets you point at other names (`SESSION_TABLE`, `DB_FEATURE_TABLE`, cache `lock_table` default `cache_locks`). If a Go app renamed a framework table, give Rust the same name in its config **and** write out the macro's migration with that name, under the source's migration name, so it is recorded as run and a fresh database still gets the right table. Never rename or recreate the live table.
 
@@ -2282,7 +2283,7 @@ Both: URL-safe base64, no padding, of a JSON object with column values plus `_po
 | date / civil time / civil datetime | n/a | `{"date"}`, `{"time"}` (time of day), `{"datetime"}` |
 | decimal / uuid / ulid | plain | `{"decimal"}`, `{"uuid"}`, `{"ulid"}` |
 
-Trap: Go's `{"time": ..}` means an instant; Rust's `{"time": ..}` means a civil time of day. In-flight cursors over timestamp columns fail (or mis-decode) after cutover. Integer- and string-keyed cursors survive.
+Trap: Go's `{"time": ..}` means an instant; Rust's `{"time": ..}` means a civil time of day. Only cursors over integer and plain text columns cross. The others fail or mis-decode: Go refuses every tagged value from Rust.
 
 ---
 
@@ -2299,7 +2300,7 @@ Trap: Go's `{"time": ..}` means an instant; Rust's `{"time": ..}` means a civil 
 
 Shared env: `SEARCH_ENGINE` (`database`, `meilisearch`, `typesense`, `turbopuffer`, `discard`), `SEARCH_QUEUE`, `SEARCH_PREFIX`. Shared commands: `search:index`, `search:import`, `search:delete-index`.
 
-Byte compatibility of documents in an external engine (field names, weight encoding) is not verified; run `search:delete-index` + `search:index` + `search:import` after cutover. The `database` engine uses the app tables directly.
+Byte compatibility of documents in an external engine (field names, weight encoding) is not verified, and a switch back needs the old index. Give the target another `SEARCH_PREFIX`, run `search:index` and `search:import`, check the results, then switch. Import once more after the source has stopped. Removing the old index later is the user's call. The `database` engine uses the app tables directly.
 
 Evidence: `go:docs/search.md`, `rust:docs/search.md`.
 
@@ -2322,7 +2323,7 @@ Evidence: `go:docs/search.md`, `rust:docs/search.md`.
 | Connect timeout | 5 s | 1 s |
 | Cluster | `Cluster: []string{..}` | `ConnectionConfig::cluster([..])` (no pub/sub or blocking commands) |
 
-Raw keys/values the app writes itself are compatible (same DBs, no prefix). Values written by framework stores (cache entries, queue payloads, session blobs on redis drivers) belong to sections A/B; flush at cutover. `REDIS_URL` with `unix://` must be rewritten to `redis+unix://` for Rust.
+Raw keys/values the app writes itself are compatible (same DBs, no prefix). Values written by framework stores (cache entries, queue payloads, session blobs on redis drivers) have the limits listed in section D, 0. Don't flush at the switch (D, 0). `REDIS_URL` with `unix://` must be rewritten to `redis+unix://` for Rust.
 
 Evidence: `go:docs/redis.md`, `rust:docs/redis.md`.
 
@@ -2421,7 +2422,7 @@ Both doc trees have the same file per topic (`authentication.md` ... `feature-fl
 
 ## 0. Cutover verdict (same APP_KEY, same database)
 
-"Run" means: written by one 0.7.0 app, used by the other, in both directions, on SQLite, PostgreSQL 18 and MySQL 8.4, with the database cache, queue and session drivers. "Read" means read in both sources, not run. Nothing in this table needs a change to your tables; only two-factor needs a change to data, and that is the user's decision (section 0.1).
+"Run" means: written by one 0.7.0 app, used by the other, in both directions, on SQLite, PostgreSQL 18 and MySQL 8.4, with the database cache, queue and session drivers. "Read" means read in both sources, not run. Two rows need a change to your database, and both are the user's decision: two-factor (section 0.1) and the AI tables (section 17).
 
 | Item | Survives the move, either way? | What to do | Proof |
 |---|---|---|---|
@@ -2432,49 +2433,75 @@ Both doc trees have the same file per topic (`authentication.md` ... `feature-fl
 | Signed and temporary URLs, email verification links | YES | keep the route path | run |
 | Feature flag values (`features` table) | YES | same flag names; in Go give the model `FeatureScope()` returning `feature.KeyOf("User", u.ID)` | run |
 | `migrations` rows | YES | same migration names; `migrate` then has nothing to run | run |
-| Cached values you wrote | YES if the JSON shape matches, but use a new prefix anyway, see below | target gets its own `CACHE_PREFIX` | run |
+| Cached values you wrote | The JSON is compatible, but with the target's own prefix every value is a miss | the target fills its own cache | run |
 | Logged-in sessions | NO: everyone logs in again | tell the users | run |
 | Remember-me cookie `remember_web` | NO with integer ids: Go writes `"id":"42"`, Rust `"id":42` | same login | run; string and UUID ids only read |
 | A form that was open during the switch | NO: 403 with `X-CSRF-Error: token-mismatch`, the input is lost | switch at a quiet moment | run |
 | Two-factor (`users.two_factor`) | NO: **500 at login** for every user who has it on, until the column is converted | section 0.1 | run |
-| Password reset links already sent | NO. Go->Rust with a shared cache: 500, also when the user asks for a new link, until the entry expires after an hour | own `CACHE_PREFIX`: the old link gives a normal 422, a new one works | run |
-| Rate limiter counters | NO: with a shared cache, **500 on every throttled route** whose key is still there | own `CACHE_PREFIX`; counters start at zero | run |
-| Your queued jobs, delayed jobs, batches | only with the same explicit name on both sides (Go `JobName()`, Rust `#[job(name = "..")]`) and the same field names; default names end in `failed_jobs` | drain the queues, or name the jobs first | run |
+| Password reset links already sent | NO. Go->Rust with a shared cache: 500, also when the user asks for a new link, until the entry expires after an hour | own `CACHE_PREFIX`: the old link gives a normal 422, a new one works | run; own prefix on one database per direction |
+| Rate limiter counters | NO: with a shared cache, **500 on every throttled route** whose key is still there | own `CACHE_PREFIX`; counters start at zero | run; own prefix on one database per direction |
+| Your queued jobs, delayed jobs, batches | Only a single job, delayed or in a batch without callbacks, with the same explicit name on both sides (Go `JobName()`, Rust `#[job(name = "..")]`) and the same field names. Chains, callbacks and unique jobs: NO (section 10.2). Default names end in `failed_jobs` | drain the queues | run; the NO from the source |
 | `failed_jobs` rows | both list them in `queue:failed`; a retry needs the shared name | retry before the switch | list run, retry read |
-| Queued mail, notifications, SMS, Slack, broadcasts, workflow steps, AI calls | NO: other job names | drain the queues | read |
+| Queued mail, notifications, SMS, Slack, broadcasts, workflow steps | NO: other job names | drain the queues | read |
 | Queued listeners | NO by default | drain the queues | read |
-| Unique job locks | same key; the payload's `ttl` is written differently | drain the queues | read |
+| Unique job locks | NO: same key, but the payload's `ttl` is written differently | drain the queues | read |
 | Workflow runs in progress | same tables; resuming not tried | finish or cancel the runs | read |
 | Schedule overlap locks | NO: different hash | stop the old scheduler before you start the new one | read |
-| AI conversations (`agent_conversations`, `agent_conversation_messages`) | NO: same table names, other columns | section 17, before the switch | schema run, rest read |
+| AI conversations (`agent_conversations`, `agent_conversation_messages`) | NO: same table names, other columns | section 17, before the switch | schema run on SQLite and PostgreSQL, rest read |
 | Stored files (local, s3) | YES, except a Rust S3 disk with `AWS_PREFIX`: Go has no such setting | same roots `storage/app/private`, `storage/app/public`; with a prefix, put it in front of every path in Go | read |
 
-**On SQLite** the two write timestamps in different text formats (C, section 6.2). Run: Rust treats Go's same-day cache locks as expired and runs Go's delayed jobs at once; Go's worker leaves Rust's due jobs waiting until the next UTC day. Drain the queues, delayed jobs included.
+**On SQLite** the two write timestamps in different text formats (C, section 6.2). Drain the queues, delayed jobs included. From Go to Rust, don't run `auth:prune-tokens` with less than its default 24 hours while Go-written expiries exist: it deletes valid tokens. Rust's automatic pruning also deletes Go's cache entries on the day they expire, so a switch back finds them gone (run).
 
-Plan for the switch: stop the scheduler, let the workers empty every queue (delayed jobs too), stop the source, run the two-factor conversion if the user chose it, start the target with its own `CACHE_PREFIX`, run `migrate:status` and expect nothing pending. Never clear the source's cache or tables as part of it: the user needs them to go back. Going back has the same limits in the other direction, so tell the user before the switch.
+Plan for the switch:
+1. Stop the scheduler and new requests, and let the running requests end.
+2. Let the source's workers empty every queue, delayed and follow-up jobs too. Check that the queues are empty, then stop the workers.
+3. Change the data that the user chose to change (two-factor, AI tables).
+4. Run the target's `migrate:status` and expect nothing pending, except a new AI migration, which you then run with `migrate`.
+5. Start the target with its own `CACHE_PREFIX`.
+
+Never run `cache:clear` while the other app's data matters. It ignores the prefix and empties the whole `cache` table or Redis database, with the queues and your own keys that are in the same one. The user needs the old data to go back. Going back has the same limits in the other direction, so tell the user before the switch.
 
 ### 0.1 Two-factor
 
 The encrypted JSON is `{secret, last_step, recovery_codes, enabled_at}` on both, but Go writes `secret` as base64 text and Rust as an array of 20 numbers. Each fails to decode the other's. Ask the user: convert the column at the switch, or switch off two-factor for those accounts and have them set it up again. Never set the column to `null` without asking, since that quietly removes the second factor.
 
-A conversion is one pass over `users` with the source stopped. After it the source can't read the column, so keep the old values: `create table two_factor_before_port as select id, two_factor from users where two_factor is not null`. Try it on a copy of the database first. Both versions below were run on all three databases; a second run changes nothing.
+A conversion is one pass over `users` with the source stopped. After it the source can't read the column, so keep the old values, once, before the first run:
+```sql
+create table two_factor_before_port (id bigint primary key, two_factor text);
+insert into two_factor_before_port select id, two_factor from users where two_factor is not null;
+```
+That table holds second factors: the user removes it when they no longer need it. Don't restore it after people have signed in on the target, because used recovery codes would work again and new enrolments would be lost. Convert back with the other direction's code instead.
 
-Go -> Rust, a command in the Rust app (crate `base64`):
+Try it on a copy of the database first. The examples take an integer `id`. They run in one transaction, which also reads from the writer: one bad row stops them, names the user's id and changes nothing (run on SQLite). Conversion, second run and login were run on all three databases; a second run changes nothing.
+
+Go -> Rust, a command in the Rust app (crate `base64`; `laravel::prelude::*` has `with_context`):
 ```rust
-let rows: Vec<(i64, String)> = db::table("users")
-    .select(["id", "two_factor"])
-    .filter(!col("two_factor").is_null())
-    .get()
-    .await?;
-for (id, old) in rows {
-    let mut stored: serde_json::Value = crypt::decrypt(&old)?;
-    let Some(secret) = stored["secret"].as_str() else { continue }; // already converted
-    stored["secret"] = serde_json::json!(STANDARD.decode(secret)?);
-    db::table("users")
-        .filter(col("id").eq(id) & col("two_factor").eq(&old))
-        .update(values! { two_factor: crypt::encrypt(&stored)? })
+db::transaction(async |_| {
+    let rows: Vec<(i64, String)> = db::table("users")
+        .select(["id", "two_factor"])
+        .filter(!col("two_factor").is_null())
+        .get()
         .await?;
-}
+    for (id, old) in rows {
+        let user = || format!("user {id}");
+        let mut stored: serde_json::Value = crypt::decrypt(&old).with_context(user)?;
+        let secret = match &stored["secret"] {
+            serde_json::Value::String(text) => STANDARD.decode(text).with_context(user)?,
+            serde_json::Value::Array(_) => continue, // already converted
+            _ => return Err(std::io::Error::other("unexpected secret")).with_context(user),
+        };
+        stored["secret"] = serde_json::json!(secret);
+        let changed = db::table("users")
+            .filter(col("id").eq(id) & col("two_factor").eq(&old))
+            .update(values! { two_factor: crypt::encrypt(&stored)? })
+            .await?;
+        if changed != 1 {
+            return Err(std::io::Error::other("changed by someone else")).with_context(user);
+        }
+    }
+    Ok(())
+})
+.await?;
 ```
 Rust -> Go, a command in the Go app:
 ```go
@@ -2482,33 +2509,47 @@ type row struct {
 	ID        int64
 	TwoFactor string
 }
-rows, err := db.Table("users").Select("id", "two_factor").WhereNotNull("two_factor").Get[row](ctx)
-if err != nil {
-	return err
-}
-for _, r := range rows {
-	stored, err := crypt.Decrypt[map[string]any](ctx, r.TwoFactor)
+return db.Transaction(ctx, func(ctx context.Context) error {
+	rows, err := db.Table("users").Select("id", "two_factor").WhereNotNull("two_factor").Get[row](ctx)
 	if err != nil {
 		return err
 	}
-	numbers, ok := stored["secret"].([]any)
-	if !ok {
-		continue // already converted
+	for _, r := range rows {
+		stored, err := crypt.Decrypt[map[string]any](ctx, r.TwoFactor)
+		if err != nil {
+			return fmt.Errorf("user %d: %w", r.ID, err)
+		}
+		if _, ok := stored["secret"].(string); ok {
+			continue // already converted
+		}
+		numbers, ok := stored["secret"].([]any)
+		if !ok {
+			return fmt.Errorf("user %d: unexpected secret", r.ID)
+		}
+		secret := make([]byte, len(numbers))
+		for i, n := range numbers {
+			number, ok := n.(float64)
+			if !ok || number != float64(byte(number)) {
+				return fmt.Errorf("user %d: unexpected secret", r.ID)
+			}
+			secret[i] = byte(number)
+		}
+		stored["secret"] = secret // []byte encodes as base64 text
+		payload, err := crypt.Encrypt(ctx, stored)
+		if err != nil {
+			return err
+		}
+		changed, err := db.Table("users").WhereEq("id", r.ID).WhereEq("two_factor", r.TwoFactor).
+			Update(ctx, db.Values{"two_factor": payload})
+		if err != nil {
+			return err
+		}
+		if changed != 1 {
+			return fmt.Errorf("user %d: changed by someone else", r.ID)
+		}
 	}
-	secret := make([]byte, len(numbers))
-	for i, n := range numbers {
-		secret[i] = byte(n.(float64))
-	}
-	stored["secret"] = secret // []byte encodes as base64 text
-	payload, err := crypt.Encrypt(ctx, stored)
-	if err != nil {
-		return err
-	}
-	if _, err := db.Table("users").WhereEq("id", r.ID).WhereEq("two_factor", r.TwoFactor).
-		Update(ctx, db.Values{"two_factor": payload}); err != nil {
-		return err
-	}
-}
+	return nil
+})
 ```
 
 ---
@@ -2647,7 +2688,7 @@ Evidence: `go:docs/authentication.md` #stateless-authentication, `go:src/auth/mi
 | list, revoke | `auth.Tokens`, `auth.FindToken`, `token.Revoke(r)`, `auth.RevokeAllTokens` | `PersonalAccessToken::of`, `::find`, `token.revoke()`, `::revoke_all` |
 | prune | `auth:prune-tokens --hours` | same |
 
-- Same plain text, same digest, same `scopes` JSON: tokens issued before the move keep working, a missing scope gives 403 and an expired token 401 (run). Don't issue new ones.
+- Same plain text, same digest, same `scopes` JSON: tokens issued before the move keep working, a missing scope gives 403 and an expired token 401 (run).
 - Both need the session guard registered, also in an app with only an API: the tokens use its user provider.
 - Not Sanctum: a `personal_access_tokens` table with `tokenable_type` came from PHP. Keep the source's own guard for it, never run the framework's migration over it.
 
@@ -2843,11 +2884,11 @@ Evidence: `go:docs/slack.md`, `go:docs/sms.md`, `rust:docs/slack.md`, `rust:docs
 | queued mail | `laravel.mail.deliver` (`go:src/mailers.go` `JobName`) | `laravel.mail.deliver.v1` |
 | queued notification | `laravel.notification.deliver` (`go:src/notifications.go` `JobName`) | per channel: channel `NAME` (`rust:crate/laravel-rust-notifications/src/notification.rs` `NAME`) |
 | SMS | `laravel.sms.deliver` (`go:src/texts.go` `JobName`) | `laravel.sms.deliver.v1` (`.../sms/pending.rs` `NAME`) |
-| Slack | `laravel.slack.action` | `laravel.slack.deliver.v1` |
+| Slack notification | `laravel.notification.deliver` | `laravel.slack.deliver.v1` |
+| Slack action | `laravel.slack.action` | not found |
 | broadcast | `laravel.broadcast.deliver` (`go:src/broadcasting.go` `JobName`) | `laravel.broadcast.deliver.v1` (`rust:crate/laravel-rust-events/src/broadcast.rs` `NAME`) |
 | workflow advance | `laravel.workflow.advance` (`go:src/workflow/advance.go` `JobName`) | `laravel.workflow.advance.v1` |
 | search sync | `laravel.search.sync` | `laravel.search.sync` |
-| AI | `laravel.ai.classify`, `.image`, `.audio`, `.transcribe` | `laravel.ai.classify`; the others not found |
 
 Rust names found with `grep -rho '"laravel\.[a-z_.0-9]*"'` over the rust crates. Drain these queues before switching.
 
@@ -2868,7 +2909,7 @@ Rust names found with `grep -rho '"laravel\.[a-z_.0-9]*"'` over the rust crates.
 | `cfg.Filesystems.Disks["x"] = config.LocalDisk{Root: ..}` | `filesystems.add_disk("x", LocalDisk::new(..))` |
 | invalid path -> error matching `fs.ErrInvalid` | `storage::InvalidPath` |
 
-Same disks and roots (`local` = `storage/app/private`, `public` = `storage/app/public`), same `FILESYSTEM_DISK`/`AWS_*` env. Evidence: `go:docs/filesystem.md` #configuration, #obtaining-disk-instances; `rust:docs/filesystem.md` #configuration, #obtaining-disk-instances. Local temporary URLs are signed URLs (section 3), so links minted just before the switch should keep working if the route path matches (not tested).
+Same disks and roots (`local` = `storage/app/private`, `public` = `storage/app/public`), same `FILESYSTEM_DISK`/`AWS_*` env, except `AWS_PREFIX`, which only Rust reads. Evidence: `go:docs/filesystem.md` #configuration, #obtaining-disk-instances; `rust:docs/filesystem.md` #configuration, #obtaining-disk-instances. Local temporary URLs are signed URLs (section 3), so links minted just before the switch should keep working if the route path matches (not tested).
 
 ---
 
@@ -2947,7 +2988,9 @@ Evidence: `go:docs/queues.md` #creating-jobs, `rust:docs/queues.md` #creating-jo
 
 ### 10.2 Can a job queued by Go be run by Rust? (payload compatibility)
 
-Envelope, same on both: `{"version":1,"id","job","data","dispatched_at" (Unix seconds),"debounce_id"?,"chain"?,"batch"?,"group"?,"deduplication_id"?,"trace"?,"context"?,"hidden_context"?}`. Rust adds optional `display_name`. Evidence: `go:src/queue/payload.go` `payload`, `go:src/queue/job.go` `payloadVersion`; `rust:crate/laravel-rust-queue/src/queue/payload.rs` `VERSION`, `Payload`, `run` (rejects `version != 1`).
+Envelope, same keys on both: `{"version":1,"id","job","data","dispatched_at" (Unix seconds),"debounce_id"?,"chain"?,"batch"?,"group"?,"deduplication_id"?,"trace"?,"context"?,"hidden_context"?}`. Rust adds optional `display_name`. Evidence: `go:src/queue/payload.go` `payload`, `go:src/queue/job.go` `payloadVersion`; `rust:crate/laravel-rust-queue/src/queue/payload.rs` `VERSION`, `Payload`, `run` (rejects `version != 1`).
+
+Inside it, these differ (read): a chain step is `{"job":{..}}` in Go and the job's own fields in Rust, `unique.ttl` is nanoseconds in Go and a struct in Rust, batch callbacks are `{"id","job","data"}` in Go and `{"callback","data"}` in Rust, and what follows a batch is `next` in Go and `continuation` in Rust.
 
 Storage, same on both: `jobs` (`id, queue, payload, attempts, reserved_at, available_at, created_at`), `failed_jobs`, `job_batches`, `job_batch_jobs` (`go:src/queue/migration.go` `CreateTables`, `rust:docs/queues.md` #the-jobs-table); Redis keys `queues:{name}`, `:delayed`, `:reserved`, `:payloads`, `:attempts`, `:notify` (`go:src/queue/redisqueue/redisqueue.go` `key`; `rust:crate/laravel-rust-queue/src/queue/redis.rs`).
 
@@ -2960,7 +3003,7 @@ What differs, and must be pinned for a job to cross:
 4. `context` / `hidden_context`: same keys, written by each framework's log context; an unknown shape fails the job in Go ("the context of the job .. couldn't be read", `go:src/queue/payload.go` restore).
 5. Framework jobs never cross (section 7.4). Queued listeners never cross by default (section 11).
 
-Answer: yes for user jobs whose name and fields are pinned identically, batches and delayed jobs included (run; not with a `context`); otherwise drain the queue first. Unique jobs need the same default cache store for all dispatchers and workers, so don't run both apps' workers side by side.
+Answer: yes only for a single user job whose name and fields are pinned identically, also delayed or in a batch without callbacks (run; not with a `context`). Drain everything else, named or not: chains, batches with callbacks, unique jobs. Unique jobs need the same default cache store for all dispatchers and workers, so don't run both apps' workers side by side.
 
 ---
 
@@ -2997,14 +3040,14 @@ Evidence: `go:docs/events.md` #queued-listeners, #queue-options, `rust:docs/even
 | Go | Rust |
 |---|---|
 | `func Schedule(ctx, s *schedule.Schedule)` | `#[schedule::tasks] fn schedule(schedule: &mut Schedule, config: &Config)` |
-| `s.Call("name", fn).Daily()` (name required) | `schedule.call(fn).daily()` (name from fn) |
+| `s.Call("name", fn).Daily()` (name required) | `schedule.call(fn).daily()` (name optional) |
 | `s.Command("emails:send --force").DailyAt("08:00")` | `schedule.command("emails:send --force").daily_at("08:00")` |
 | `s.Command("backup:run --disk", arg)` | `.command("backup:run --disk").args([arg])` |
 | `s.Exec("node", "scripts/report.js")` | `schedule.exec("node").args(["scripts/report.js"])` |
 | `s.Shell("..")`, `s.Job(job).OnQueue(..)` | `schedule.shell(..)`, `schedule.job(job).on_queue(..)` |
 | `.WeeklyOn(time.Monday, "08:00")` | `.weekly_on(Weekday::Monday, "08:00")` |
 | `.Skip(func(ctx) (bool, error))` | `.skip(async \|\| bool)`, `.when(async \|\| ..)` |
-| `.WithoutOverlapping()`, `.OnOneRunner()`, `s.UseCache(cache.Use("database"))` | `.without_overlapping()`, `.on_one_runner()` (Go name), `schedule.use_cache("database")` |
+| `.WithoutOverlapping()`, `.OnOneRunner()`, `s.UseCache(cache.Use("database"))` | `.without_overlapping()`, `.on_one_runner()` (on a `call`, both need `.name("..")`, else the schedule is refused), `schedule.use_cache("database")` |
 | `.Before(fn)`, `.OnSuccess(func(ctx, schedule.Result) error)` | hooks (see docs) |
 
 All times in UTC on both. Interrupt key `laravel:schedule-interrupt` on both. Overlap lock `framework/schedule-<sha256>` on both, but hashed from different fields (`go:src/schedule/task.go` `lockName` vs `rust:crate/laravel-rust-schedule/src/schedule/task.rs` `mutex_name`), so a lock held by a Go run does not block the Rust run during the switch.
@@ -3105,7 +3148,19 @@ Evidence: `go:docs/feature-flags.md` #defining-features, #listing-your-features,
 
 Same providers, tiers and env (`AI_PROVIDER`, `ANTHROPIC_API_KEY`, ..). Go `ai.Prompt("..").Instructions("..").Run(r)`, `ai.Agent("name")` values; Rust `ai::prompt("..").await?`, `ai::agent("instructions")`, `#[ai::agent(..)]`, with the `ai` Cargo feature (the version is 0.7; the `version = "1"` in rust:docs/ai.md doesn't exist).
 
-**Stored conversations don't cross.** Go `ai.CreateTables` and Rust `laravel::ai::tables!()` make tables with the same two names and different columns (9.2 in section C), and neither side can set another name. With the same migration name, `migrate:status` shows nothing pending and the first stored conversation fails; with a new name, `CREATE TABLE` fails. The user decides, on a copy first: rename the old tables and start with empty ones, so the history stays readable with your own queries, or also convert the rows. Never drop them.
+**Stored conversations don't cross.** Go `ai.CreateTables` and Rust `laravel::ai::tables!()` make tables with the same two names and different columns (9.2 in section C), and neither side can set another name. With the same migration name, `migrate:status` shows nothing pending and the first stored conversation fails, so give the target's migration a new name. The user decides, on a copy first: rename the old tables and start with empty ones, so the history stays readable with your own queries, or also convert the rows. Never drop them.
+
+A renamed table keeps its index names, and on SQLite and PostgreSQL the target's migration then fails on `agent_conversations_updated_at_index`. Rename that one too, with the source stopped (run in both directions on both databases):
+```sql
+alter table agent_conversations rename to old_agent_conversations;
+alter table agent_conversation_messages rename to old_agent_conversation_messages;
+-- PostgreSQL
+alter index agent_conversations_updated_at_index rename to old_agent_conversations_updated_at_index;
+-- SQLite
+drop index agent_conversations_updated_at_index;
+create index old_agent_conversations_updated_at_index on old_agent_conversations (updated_at);
+```
+To switch back, undo it: the target's tables get another name, the old ones get theirs back.
 
 ---
 
@@ -3190,7 +3245,7 @@ Same providers, tiers and env (`AI_PROVIDER`, `ANTHROPIC_API_KEY`, ..). Go `ai.P
 | Cache values (JSON) | readable if shapes match | same | go:src/cache/cache.go `checkDecodes`, `decodeError`; rust:crate/laravel-rust-cache/src/cache/repository.rs `decode` |
 | Flexible-cache created key | same | same | go:src/cache/cache.go `flexibleCreated`; rust:crate/laravel-rust-cache/src/cache/repository.rs `flexible_created_key` |
 | Queue tables / Redis key layout | same | same | go:src/queue/migration.go `CreateTables`, go:src/queue/redisqueue/redisqueue.go; rust:docs/queues.md #the-jobs-table, rust:crate/laravel-rust-queue/src/queue/redis.rs |
-| Job envelope (version 1) | same keys | same | go:src/queue/payload.go `payload`; rust:crate/laravel-rust-queue/src/queue/payload.rs `VERSION`, `Payload` |
+| Job envelope (version 1) | same keys; chains, callbacks and `unique` differ inside (10.2) | same | go:src/queue/payload.go `payload`; rust:crate/laravel-rust-queue/src/queue/payload.rs `VERSION`, `Payload` |
 | User job names | different defaults; pin with `JobName`/`#[job(name)]` | same | go:src/queue/job.go `define`, `defaultName`; rust:docs/queues.md #job-names |
 | User job `data` field names | `PodcastID` vs `podcast_id` by default | same | go:docs/queues.md #job-names; rust:docs/queues.md #job-names |
 | Framework jobs (mail, SMS, broadcast, notification, workflow advance) | NOT runnable (name `.v1` suffix etc.) | NOT runnable | go:src/mailers.go `JobName`, go:src/texts.go `JobName`, go:src/broadcasting.go `JobName`, go:src/workflow/advance.go `JobName`; rust names via grep (section 7.4) |
@@ -3216,6 +3271,7 @@ NOT FOUND in Rust (present in Go):
 - Go-style `laravel.slack.action` framework job name.
 
 NOT FOUND in Go (present in Rust):
+- `AWS_PREFIX` / a path prefix on the `s3` disk.
 - `PasswordHash`, `RememberToken`, `Password` newtypes (compile-time redaction).
 - Policy `before` hook; `Access` value type; `Option<&User>` guest param (Go uses `GuestAbility`).
 - `#[validate(authorize(..))]` attribute on inputs.
@@ -3442,7 +3498,7 @@ Head testing: Go `AssertTitle`, `AssertMeta`, `AssertMetaMissing`, `AssertLink`,
 - **Go only**: dedicated `vite.md` doc (CSP, SRI, env vars, "Vite in tests"); Rust covers Vite inside `templates.md` "Assets with Vite" (+ the `laravel-vite-rust` crate).
 - **Go only**: `AssertMetaMissing`, `AssertLinkMissing` named variants; Rust uses generic `missing(key)`.
 - **Rust only**: `csp_nonce()` / `view::use_csp_nonce` documented in templates (rust:docs/templates.md #content-security-policy-nonces); Go covers CSP in go:docs/vite.md "Content Security Policy".
-- **differs**: Go view tests have `AssertRenders(view, data)` (go:docs/views.md #testing-views); NOT FOUND in Rust views.md.
+- **differs**: Go view tests have `AssertRenders(view, data)` (go:docs/views.md #testing-views); Rust has `assert_view_is`, `_has`, `_present`, `_where`, `_missing`.
 
 ---
 
@@ -3565,7 +3621,7 @@ Go: pass `client.Context()` (or `client.ActingAs(&u).Context()`) to functions; `
 - **differs**: Go headers/token set on a derived client (sticky); Rust per-request builder methods.
 - **differs**: Go fakes bound to a client (`<pkg>test.New(client)`); Rust fakes are drop guards scoped to the test task.
 - **differs**: DB copy granularity per package (Go) vs per test (Rust).
-- **Go only**: `slacktest`, `AssertRenders`, `client.NewBrowser()`, `WithoutRedirects`, `AssertNotStarted` for workflows, SQLite in-memory test DB.
+- **Go only**: `slacktest`, `client.NewBrowser()`, `WithoutRedirects`, `AssertNotStarted` for workflows, SQLite in-memory test DB.
 - **Rust only**: `_where` closure variants on most fakes; `app.swap`/`swap_as` container swapping; `cargo nextest` support; builder-level `.seed(..)`.
 
 ---
@@ -3706,7 +3762,6 @@ NOT FOUND in Rust (present in Go):
 - `str.Plural(word, count)` count overload.
 - Slack-specific fake (`slacktest`).
 - Workflow `AssertNotStarted`; SMS plain `AssertSent`/`AssertQueued` (only `_times`/`_where`).
-- `AssertRenders(view, data)` view assertion.
 - SQLite in-memory test database note in testing.md.
 - Docs for `all_errors`, `root_id`, `preserve_big_integers` (exist in source `inertia::Config`, not in docs).
 
@@ -3715,7 +3770,7 @@ NOT FOUND in Go (present in Rust):
 - `Inertia` handler extractor (`inertia.flash(..).back()`), `request.inertia()` in error renderers.
 - `inertia::null()`, `.when(cond, ..)`.
 - `#[laravel::test]` attribute / param-less unit test mode (Go uses plain `testing`).
-- `_where` closure variants on event/queue/mail/notification/broadcast/process/workflow fakes (Go uses optional `match ...func(E) bool` args on some, e.g. `AssertDispatched[E](match...)`).
+- `_where` closure variants on event/queue/mail/notification/broadcast/workflow fakes (Go uses optional `match ...func(E) bool` args on some, e.g. `AssertDispatched[E](match...)`).
 - Container `app.swap` / `swap_as` (Go mutates `services.From(ctx)` fields instead).
 - `chop_start` / `chop_end` string helpers.
 - Runtime-pluggable view engines (`laravel::view::Engine`) and `csp_nonce()` documented in templates.md (Go documents CSP in vite.md).

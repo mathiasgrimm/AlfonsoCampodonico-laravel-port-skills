@@ -136,8 +136,8 @@ Each step builds (`go build ./...`, `go vet ./...`) before the next.
 2. **Migrations**: one Go `db.Migration{Name, Run}` per Rust migration, same names, same
    tables, columns, indexes and foreign keys, registered in `migrations.All`. Both are
    forward-only. The framework's own tables have the same schema and the two skeletons name
-   those migrations alike, so a Rust database needs nothing new, as long as every name that
-   Rust already ran exists in Go. If the Rust app renamed one of those tables, set the same
+   those migrations alike, so a Rust database needs nothing new, AI tables aside, as long as
+   every name that Rust already ran exists in Go. If the Rust app renamed one of those tables, set the same
    name in Go's config. On a copy of the production database, `migrate:status` must show
    nothing pending.
 3. **Models**: `#[model]` structs → plain structs with `model:` tags. `Option<T>` →
@@ -155,7 +155,7 @@ Each step builds (`go build ./...`, `go vet ./...`) before the next.
    stay byte-identical; check the map for wording and rule-order differences.
 8. **Handlers and routes**: one Go handler package per Rust handler module. Same URI,
    method and middleware. Rust has no route names; add `.Name(..)` only where Go code
-   needs `route.URL`.
+   needs `urls.Route`.
 9. **Middleware** (struct values in stacks), **jobs, events, listeners, mail,
    notifications, broadcasting**, **console commands and schedule**, each added to its
    slice in `bootstrap/app.go`.
@@ -224,8 +224,11 @@ Verified against both frameworks; details and evidence are in `references/go-rus
   `*db.NotFoundError`, so check `db.IsNotFound(err)` where Rust matched on `None`. Reproduce
   Rust's body in `Errors.Render` if clients depend on it.
 - **Input is looser in Go.** A missing field gets its zero value instead of Rust's 422
-  "The X field is required."; add `rule.Required` to every field Rust declared
-  non-`Option`, query parameters included: Rust answered 400 for `?page=x`, Go reads `0`. Go never answers 415 for a non-JSON body. Authorization on input structs
+  "The X field is required."; add `rule.Required` to every body field Rust declared
+  non-`Option` and every query parameter without a fallback (Rust answered 400). Rust query
+  fields with `#[default]`, `#[serde(default)]`, `Option` or `Sometimes` were lenient: preset the
+  value in the struct and read it with `r.QueryInto`. Go never answers 415 for a non-JSON body.
+  Authorization on input structs
   is optional in Go: port each `authorize(..)` to an `Authorize(r) error` method, or the
   check silently disappears.
 - **`expects_json()` is `ExpectsJSON`**, true on every API route on both sides.
@@ -247,8 +250,9 @@ Verified against both frameworks; details and evidence are in `references/go-rus
   `Signals()`, not `trap_shutdown`.
 - **Environment and defaults:** duplicate `.env` keys keep the **last** value in Go (Rust
   kept the first). Without `DATABASE_URL` Go defaults the queue to `sync` (Rust:
-  `database`). The default SQLite path moves from `storage/app/database.sqlite` to
-  `storage/database.sqlite`: set `DATABASE_URL` explicitly.
+  `database`). An app on SQLite: the usual path is `storage/app/database.sqlite` in Rust
+  and `storage/database.sqlite` in Go, so set `DATABASE_URL` explicitly (both skeletons select
+  PostgreSQL).
 - **Time and logs:** `laravel::now()` was UTC; Go's `date.Now(ctx)` uses the server
   location, so run Go with `TZ=UTC` or convert. strftime formats → Go layouts. JSON log
   lines flatten (`request_id`), the daily file becomes `laravel-YYYY-MM-DD.log`, and
@@ -268,28 +272,34 @@ section D says which, with the details and a plan for the switch.
 - **Survive:** password hashes (bcrypt `$2y$`), encrypted columns and `crypt` payloads (JSON
   payloads only if the field names match), signed URLs and verification links (if the route
   paths stay), built-in API tokens with their scopes and expiry, API tokens of your own (port
-  the lookup byte for byte), feature-flag values, stored files, and the `migrations` table
+  the lookup byte for byte), feature-flag values, stored files (Go has no `AWS_PREFIX`: put
+  Rust's prefix in front of every path), and the `migrations` table
   (keep the migration names identical and the history is adopted).
 - **Two-factor needs a decision before the switch.** The column has another format, and every
   user who has it on gets a **500 at login** until it's converted. The conversion changes user
   data: show the user section 0.1 of the map's section D, and try it on a copy.
 - **Give the target its own `CACHE_PREFIX`.** In a shared cache, the other app's rate limiter
   entries answer 500 on throttled routes, and so do Go's open password-reset links in Rust.
+  Never run `cache:clear` for the switch: it ignores the prefix and empties the whole Redis
+  database or table.
 - **AI conversations don't cross.** Both frameworks use the same two table names with different
-  columns. See section 17 of the map's section D before you add that migration.
+  columns, so the target's migration fails until the old tables and one index are renamed. See
+  section 17 of the map's section D before you add that migration.
 - **Framework tables** (`cache`, `cache_locks`, `jobs`, `failed_jobs`, `job_batches`,
   `job_batch_jobs`, `sessions`, `features`, `personal_access_tokens`, workflow tables) have
-  the same columns. Neither side has a password-reset table.
+  the same columns; the AI tables don't. Neither side has a password-reset table.
 - **Don't survive:**
   - Logged-in sessions and remember-me cookies (Go writes the remember id as `"42"`, Rust as
     `42`). Every user signs in once. A form that was open gets a 403 with
     `X-CSRF-Error: token-mismatch`.
   - Password-reset links already emailed.
   - In-flight framework jobs (mail, SMS, Slack, broadcast, notifications, workflow
-    advance) and queued listeners. **Drain the queues**, delayed jobs included. User jobs
-    cross only if both sides pin the same job name (`JobName()` / `#[job(name = ..)]`) and
-    the same data field names (json tags / serde renames); the others end in `failed_jobs`.
-  - Cursor-pagination cursors over timestamp columns (Go `{"time"}`, Rust `{"timestamp"}`).
+    advance), queued listeners, chains, batches with callbacks and unique jobs, named or not.
+    **Stop new requests, then drain the queues**, delayed jobs included. Only a single user job,
+    delayed or in a batch without callbacks, crosses, and only if both sides pin the same job name
+    (`JobName()` / `#[job(name = ..)]`) and the same data field names (json tags / serde renames);
+    the others end in `failed_jobs`.
+  - Cursor-pagination cursors, except over integer and plain text columns.
   - Schedule overlap locks (different hash inputs): never run both schedulers at once.
 - **SQLite only:** Go stores timestamps as `2006-01-02 15:04:05.999999999`, Rust as
   `YYYY-MM-DDTHH:MM:SS.ffffff+00:00`. Each reads the other, but once both formats share
