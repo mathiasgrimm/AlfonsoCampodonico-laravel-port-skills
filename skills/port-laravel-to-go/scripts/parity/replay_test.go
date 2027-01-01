@@ -77,8 +77,6 @@ func TestReplay(t *testing.T) {
 	}
 
 	client := laraveltest.New(t, bootstrap.Options(), laraveltest.Env(env))
-	// Capture redirects as PHP returns them instead of following them.
-	http := client.WithoutRedirects()
 
 	var requests []replayRequest
 	mustReadJSON(t, filepath.Join(dir, "requests.json"), &requests)
@@ -112,7 +110,11 @@ func TestReplay(t *testing.T) {
 		for k, v := range r.H {
 			req.Header.Set(k, substitute(v))
 		}
-		res := http.Do(req)
+		if strings.HasPrefix(r.U, "/") {
+			req.Host = "localhost" // replay.php's host; httptest's default would change absolute URLs in bodies
+		}
+		// A new browser per request: a login must not carry over, and redirects are captured, not followed.
+		res := client.NewBrowser().WithoutRedirects().Do(req)
 		label := r.M + " " + r.U
 		if who != "" && who != "null" {
 			label += " as " + who
