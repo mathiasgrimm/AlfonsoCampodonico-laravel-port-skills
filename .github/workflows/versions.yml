@@ -15,7 +15,7 @@ concurrency: versions
 jobs:
   check:
     # Forks can run it by hand, but not every night.
-    if: github.event_name != 'schedule' || github.repository == 'AlfonsoCampodonico/laravel-port-skills'
+    if: github.event_name != 'schedule' || github.repository_owner == 'AlfonsoCampodonico'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
