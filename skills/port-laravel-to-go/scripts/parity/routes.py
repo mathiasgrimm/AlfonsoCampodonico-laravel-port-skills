@@ -24,6 +24,7 @@ The JSON can't tell these apart, so check them by hand:
 PHP's `Route::any` (every verb, with or without QUERY) equals `ANY`, and its
 `{fallbackPlaceholder}` equals `{fallback}`. Go's `Any` also answers QUERY, Rust v0.7.0's `any`
 doesn't: a NOTE line lists those routes, without changing the exit code.
+Port it as Go's `Any` or Rust's `any`: a Go `Match` listing the same verbs is MISSING and EXTRA.
 Go lists `/up`; Rust doesn't. Rust always lists `/_workflow/resume`. PHP lists package routes.
 """
 import json
