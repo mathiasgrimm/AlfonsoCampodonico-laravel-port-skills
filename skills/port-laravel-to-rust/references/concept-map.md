@@ -253,7 +253,7 @@ See "Existing databases" above before you run `migrate` on a database PHP create
   - [Service container](#service-container--docs-containermd-lifecyclemd)
   - [Task-local context](#task-local-context--docs-contextmd-lifecyclemd)
   - [Packages / service providers](#packages--service-providers--docs-packagesmd)
-  - [Artisan commands → Console](#artisan-commands--console--docs-consolemd-examplesconsolers)
+  - [Artisan commands → Console](#artisan-commands--console--docs-consolemd)
   - [Processes](#processes--docs-processesmd)
   - [Concurrency & tasks (Rust-only)](#concurrency--tasks-rust-only--docs-tasksmd)
   - [Lottery](#lottery--docs-lotterymd)
@@ -781,7 +781,7 @@ fn register(&self, app: &mut Registrar) {
   - Keep `default-features = false` in packages (feature unification).
   - Package tests: no `src/app.rs`; build `Application::configure().for_testing(env!("CARGO_MANIFEST_DIR")).with_providers(..)` in `tests/package.rs` / `tests/common/mod.rs`.
 
-## Artisan commands → Console  (docs: console.md, examples/console.rs)
+## Artisan commands → Console  (docs: console.md)
 ```php
 protected $signature = 'posts:publish {id} {--force}';
 public function handle() { $this->info("..."); }
