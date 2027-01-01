@@ -891,7 +891,7 @@ m.Replace(middleware.HandleCORS{Paths: []string{"api/*"}, AllowedOrigins: []stri
   - `Fallback` only covers paths under its group's prefix; `public/` files served before fallback. Another method on an unknown path is a plain 404 that runs no middleware (JSON under `/api`).
   - Only one `_method`: PUT/PATCH/DELETE honored; `X-HTTP-Method-Override` header and `?_method=` also accepted on POST.
   - Health route answers before any middleware.
-- **NOT FOUND:** `Route::pattern` (use `route.Where` on a router), `Route::bind`/custom resolvers, `->withTrashed()`, `->missing()`, `->scopeBindings()`, `Route::controller()`, `apiResource` (just omit Create/Edit), `->shallow()`, resource `->names()`/`->parameters()` maps (only `Parameter`), `Route::current()` facade — NOT FOUND in docs. Source only: `(*Router).JSON()` forces JSON errors for a group (routing/router.go), `(*Router).Static(dir)` (routing/router.go), `Lookup`/`Routes`/`Handler` on Router (routing/table.go), `(*Router).Assets`/`AssetHash` (routing/assets.go).
+- **NOT FOUND:** `Route::pattern` (use `route.Where` on a router), `Route::bind`/custom resolvers, `->withTrashed()`, `->missing()`, `->scopeBindings()` (use `model.Related`, see "Route model binding"), `Route::controller()`, `apiResource` (just omit Create/Edit), `->shallow()`, resource `->names()`/`->parameters()` maps (only `Parameter`), `Route::current()` facade: NOT FOUND in docs. Source only: `(*Router).JSON()` forces JSON errors for a group (routing/router.go), `(*Router).Static(dir)` (routing/router.go), `Lookup`/`Routes`/`Handler` on Router (routing/table.go), `(*Router).Assets`/`AssetHash` (routing/assets.go).
 
 ## Handlers (controllers)  (docs: handlers.md)
 
@@ -1840,7 +1840,7 @@ post, err = model.Query[models.Post]().Scope(models.Published).FromRoute(r) // c
 post, err = model.Related[models.Post](&user).FromRoute(r)                      // scoped (nested) binding
 func (Post) RouteKeyName() string { return "slug" }                 // getRouteKeyName; also used by web.RedirectRoute(..., &post)
 ```
-**Gotchas:** binding is explicit in each handler (no implicit injection). `model.FromRoute` takes any `model.Request` (`context.Context` + `PathValue`). `withTrashed()` binding, `missing()` callbacks: NOT FOUND. Use `model.FromRoute` rather than `model.Find(r, r.PathValue(...))` so `/posts/hello` is a 404, not a 500 (Postgres rejects text for int).
+**Gotchas:** binding is explicit in each handler (no implicit injection). PHP scopes a nested child with a custom key (`/users/{user}/posts/{post:slug}`) to its parent by default, and any nested child under `scopeBindings()`; Go never does, so bind those with `model.Related[models.Post](&user).FromRoute(r)`, and use plain `FromRoute` only where PHP has `withoutScopedBindings()` or an unscoped `{post}` (run on both). `model.FromRoute` takes any `model.Request` (`context.Context` + `PathValue`). `withTrashed()` binding, `missing()` callbacks: NOT FOUND. Use `model.FromRoute` rather than `model.Find(r, r.PathValue(...))` so `/posts/hello` is a 404, not a 500 (Postgres rejects text for int).
 
 ## Relationships: declaring (1:1, 1:n, belongs-to, m:n, through)  (docs: model-relationships.md)
 ```php
@@ -3573,7 +3573,7 @@ Merged from each part. "source only" = exists in code but undocumented.
 
 ## Not available (HTTP-1)
 
-- `Route::pattern`, `Route::bind`, `->withTrashed()`, `->missing()`, `->scopeBindings()`, `Route::controller()`, `apiResource`, `->shallow()`, resource `names()`/`parameters()` maps, `Route::current()`
+- `Route::pattern`, `Route::bind`, `->withTrashed()`, `->missing()`, `->scopeBindings()` (use `model.Related`, see "Route model binding"), `Route::controller()`, `apiResource`, `->shallow()`, resource `names()`/`parameters()` maps, `Route::current()`
 - Implicit route-model binding in handler signature (explicit `model.FromRoute` only); auto-derived route names for non-resource routes
 - Invokable controllers, controller middleware / `HasMiddleware`, method injection
 - Middleware string aliases & `:param` syntax, `terminate()` (use `r.AfterResponse`), `$middlewarePriority`
