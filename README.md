@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="art/banner-dark.png">
+    <img src="art/banner-light.png" alt="laravel-port-skills: Laravel PHP, Go and Rust" width="100%">
+  </picture>
+</p>
+
 # laravel-port-skills
 
 [![Newest Laravel releases](https://github.com/AlfonsoCampodonico/laravel-port-skills/actions/workflows/versions.yml/badge.svg)](https://github.com/AlfonsoCampodonico/laravel-port-skills/actions/workflows/versions.yml)
