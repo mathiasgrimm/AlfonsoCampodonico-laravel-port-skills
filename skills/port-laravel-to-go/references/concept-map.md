@@ -6,7 +6,7 @@ Conventions: `php` block = Laravel idiom, `go` block = framework equivalent. **F
 
 ## Global truths (read first)
 
-Also read "Addenda from the Go trial port" at the end of this file: facts a real port needed that the sections below miss.
+Also read "Addenda from the trial ports" at the end of this file: facts a real port needed that the sections below miss.
 
 - **Module & imports.** App module is always `app` (`app/models`, `app/handlers/posts`). Framework root package is imported as `laravel "go.laravel.com"`; subsystems are `go.laravel.com/{web,routing,model,db,schema,validation,validation/rule,auth,inertia,queue,event,mail,cache,...}`. Go 1.27 is required: the API uses generic methods (`r.Validate[T]()`, `model.FromRoute[T](r, "p")`, `auth.User[T](ctx)`, `Get[T]`).
 - **Handlers.** `func(r *web.Request) *web.Response`. No error return: wrap with `return web.Fail(err)`. `*web.Request` embeds `*http.Request` and is itself a `context.Context`; pass `r` wherever a `ctx` is wanted.
@@ -1824,7 +1824,7 @@ type User struct {
 }
 return web.JSON(user)
 ```
-**Gotchas:** `encoding/json/v2` rules (`web/response.go`): nil slices encode as `[]`, nil pointers and maps as `null`. `$hidden` = `json:"-"`; `$visible`/`makeVisible`/`makeHidden`/`$appends`/`toArray`: NOT FOUND → declare a response struct (`PublicProfile{ID, Name}`). Without `omitzero` an unloaded relationship encodes as `null`; with it, a loaded relation with no row still encodes `null`, as PHP's does (needs `model.Model`); a loaded empty has_many encodes `[]`. `morph_to` encodes the parent without a type field. Join rows nest under the `model:"join"` field's json name (Laravel uses `pivot`, so name it `json:"pivot"` for parity). Timestamp format: see Parity notes.
+**Gotchas:** `encoding/json/v2` rules (`web/response.go`): nil slices encode as `[]`, nil maps as `{}`, nil pointers as `null`. `$hidden` = `json:"-"`; `$visible`/`makeVisible`/`makeHidden`/`$appends`/`toArray`: NOT FOUND → declare a response struct (`PublicProfile{ID, Name}`). Without `omitzero` an unloaded relationship encodes as `null`; with it, a loaded relation with no row still encodes `null`, as PHP's does (needs `model.Model`); a loaded empty has_many encodes `[]`. `morph_to` encodes the parent without a type field. Join rows nest under the `model:"join"` field's json name (Laravel uses `pivot`, so name it `json:"pivot"` for parity). Timestamp format: see Parity notes.
 
 ## Route model binding  (docs: models.md, model-relationships.md)
 ```php
@@ -2072,14 +2072,14 @@ func configure(cfg *config.Config, env *config.Env) {
 }
 ```
 3. Keep the skeleton's migrations. They read these names and create the `go_*` tables.
-4. Port every PHP migration under its PHP file name, so it counts as run.
+4. Port the app's migrations under their PHP file names, so they count as run. Leave out PHP's own `0001_01_01_000001_create_cache_table` and `0001_01_01_000002_create_jobs_table`: the skeleton's take their place.
 5. `migrate:status`: PHP's own cache and jobs migrations show `ran, not registered`, the three skeleton ones `pending, out of order`, and your app's migrations as ran. A pending app migration means its name differs from PHP's: fix the name before you migrate.
 6. `migrate --force`, then run it again: `No pending migrations found.`
 
 Tested with a Laravel 13.50.0 SQLite database that had users, jobs, sessions, cache rows and tokens: three migrations ran, every PHP table was identical before and after, and PHP still read the database and ran its queued job. Not tested on MySQL or PostgreSQL. MySQL commits each `create table` by itself, so a failed `migrate` there can leave some tables behind.
 
 - Other PHP tables the framework also wants: `features` (Pennant; same shape, so leave `feature.CreateTable` out, or set `cfg.Features.Table`), `personal_access_tokens` ([API tokens](#api-tokens-sanctum--docs-api-authenticationmd)), `agent_conversations` ([AI SDK](#ai-sdk-laravelai--docs-aimd)).
-- An app on `redis`, `file` or `memory` drivers can remove the migration of each table it doesn't use. Failed jobs and batches are in the database on every driver but `cloud`.
+- An app on `redis`, `file` or `memory` drivers can remove the migration of each table it doesn't use. Batches are in the database on every driver but `cloud`, and so are failed jobs, except on `sync`, which keeps none.
 - After the cutover, when nobody will go back to PHP, the user may drop PHP's `sessions`, `cache`, `cache_locks`, `jobs`, `failed_jobs`, `job_batches` and `password_reset_tokens`. Their decision, not part of the port.
 
 ## Schema builder  (docs: schema.md)
@@ -2321,7 +2321,7 @@ err = auth.Logout(r)                                        // clears session, n
 - Session keys: `_auth.web.id` (`session.UserIDKey`) + `_auth.web.fingerprint`; PHP's `login_web_<sha1>` is not read.
 - Custom failure flow: `web.Invalid("email", "...")` returns a field error response.
 - `auth.RedirectIntended*` reads session key `url.intended` (same key as PHP).
-- **Login throttling is on by default**: 5 attempts a minute per login and IP address, then a 429 (`Too many login attempts. Please try again in :seconds seconds.`). Port Breeze's and Fortify's limiter to nothing, or attempts count twice. For another limit use `auth.AttemptThrottled(r, login, password, remember, rate.PerMinute(10))`. `auth.Validate` has the same limit.
+- **Login throttling is on by default**: 5 attempts a minute per login and client network (an IPv4 address or an IPv6 `/64`), then `Too many login attempts. Please try again in :seconds seconds.`: a 429 for JSON, a redirect back with the error on the login field for a browser. Port Breeze's and Fortify's limiter to nothing, or attempts count twice. For another limit use `auth.AttemptThrottled(r, login, password, remember, rate.PerMinute(10))`. `auth.Validate` has the same limit.
 - After sign-up, dispatch `auth.Registered[models.User]{User: user}` and then call `auth.Login`. Other events: `auth.LoggedIn`, `LoggedOut`, `LoginFailed`, `LoginThrottled`, `PasswordReset`, `EmailVerified`.
 
 ### Current user (replaces `Auth::user()`, `$request->user()`, `auth()->id()`, `Auth::check()`)
@@ -2422,8 +2422,14 @@ type PersonalAccessToken struct {
 	Abilities     *db.JSON[[]string]
 	LastUsedAt    *time.Time
 	ExpiresAt     *time.Time
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	CreatedAt     *time.Time // nullable in Sanctum's table; model.Create still fills it in
+	UpdatedAt     *time.Time
+}
+
+// models/user.go: nil means a session login, which may do everything. The guard always sets it.
+// TokenAbilities []string `json:"-" db:"-"`
+func (u *User) TokenCan(ability string) bool {
+	return u.TokenAbilities == nil || slices.Contains(u.TokenAbilities, "*") || slices.Contains(u.TokenAbilities, ability)
 }
 
 // handlers/sanctum/sanctum.go
@@ -2461,8 +2467,9 @@ func User(r *web.Request) (*models.User, error) {
 	if err != nil {
 		return nil, err
 	}
+	user.TokenAbilities = []string{} // never nil: a token without abilities may do nothing
 	if token.Abilities != nil {
-		user.TokenAbilities = token.Abilities.V // TokenAbilities []string `json:"-" db:"-"`
+		user.TokenAbilities = append(user.TokenAbilities, token.Abilities.V...)
 	}
 	return &user, model.Update(r, &token, db.Values{"last_used_at": date.Now(r)})
 }
@@ -2483,7 +2490,6 @@ func Issue(ctx context.Context, user *models.User, name string, abilities ...str
 }
 ```
 - Routes: `auth.Via(sanctum.User)` for `auth:sanctum`. An SPA that also uses session cookies (`statefulApi()`): set `m.StatefulAPI = true` and use `auth.Via(sanctum.User).OrSession()`.
-- `tokenCan('x')` is true when the abilities hold `*` or `x`; for a session login it is always true. Check it in a small method on `User`.
 - Read `config/sanctum.php`: `expiration` (minutes) also expires tokens by `created_at`, and `token_prefix` goes in front of the secret.
 
 ### Built-in tokens

@@ -178,7 +178,9 @@ fix the glob in `app.js`/`ssr.js`: the framework's test helper only looks for pa
 components in lowercase `resources/js/pages`. Then do the Inertia v3 bump.
 
 **API-only apps.** Remove the frontend (`resources/` except mail views, `package.json`,
-Vite, `tsconfig`, the Inertia middleware, web routes, the session guard if unused).
+Vite, `tsconfig`, the Inertia middleware, web routes). Remove the session guard only if the API uses
+neither session cookies nor the built-in tokens: `m.Tokens` and `m.StatefulAPI` stop the
+app at startup without `auth.Session[models.User]{}` in the web middleware group.
 Register the API routes under the same prefix and middleware group.
 
 ### 4. Port in dependency order
@@ -201,9 +203,12 @@ Each step should build (`go build ./...`, `go vet ./...`) before the next one st
      - On a PHP database the skeleton's sessions, cache and jobs migrations are **not**
        skipped (their names differ from PHP's) and `migrate` fails on the existing
        tables. See "Existing PHP databases" below.
-     - Apps on file, array, memory or sync drivers can instead keep their own PHP
-       framework-table migrations and skip the skeleton's. Failed jobs still go to the
-       database on these drivers, unless you set `cfg.Queue.Failed.Discard`.
+     - Apps without table drivers (sessions on `cookie`, `file`, `memory` or `redis`,
+       cache on `memory` or `redis`, queues on `sync`, `redis` or `sqs`) can instead keep
+       their own PHP framework-table migrations and skip the skeleton's. But a worker
+       can't write to PHP's `failed_jobs`: it logs an error and the failed job is lost.
+       With `redis` or `sqs`, keep the skeleton's jobs migration under `go_*` names, or
+       choose to drop failed jobs with `cfg.Queue.Failed.Discard`.
    - **Diff the schema** with sorted `PRAGMA table_info`/`index_list`/
      `foreign_key_list` per table on SQLite (or `information_schema`), not raw
      `.schema` text, which is full of cosmetic noise.
@@ -273,7 +278,9 @@ Each step should build (`go build ./...`, `go vet ./...`) before the next one st
      PHP run; the Go template copies it to `go.sqlite` itself on every run.
   2. Write `requests.json`: every endpoint, including the error paths (validation,
      401, 403, 404, 405, unknown route), signed in and anonymous, plus Unicode and
-     HTML in inputs (escaping differs).
+     HTML in inputs (escaping differs). Put `"h": {"Sec-Fetch-Site": "same-origin"}` on
+     POST, PUT, PATCH and DELETE requests to web routes: the Go test client sends it by
+     itself, and without it PHP answers 419.
   3. Run `php -d display_errors=stderr scripts/parity/replay.php <php-app> requests.json tokens.json > php.json`.
      Use `PARITY_ENV` for the PHP app's database and drivers, and `PARITY_AUTH_SCHEME`
      for the token prefix.
@@ -370,7 +377,9 @@ With the same `APP_KEY`:
   - Queue payloads: drain the PHP queues before switching workers. A Go worker sends a
     PHP job straight to the failed jobs, which is one more reason for separate tables.
   - Remember-me cookies and password-reset tokens.
-  - Argon2 hashes can't be read. Plan a rehash on next login, or keep a PHP verifier.
+  - Argon2 hashes can't be read, and the login fails before any rehash. Check them with
+    a Go Argon2 library in the login handler and store a bcrypt hash, or make those users
+    reset their password.
 - **Polymorphic rows:** Go stores the Go type name. Give each morph type a
   `MorphName()` returning PHP's stored value (the class name, or the alias from the
   morph map) to read existing rows.
@@ -440,7 +449,8 @@ Verified against the framework docs and source; details are in the concept map.
   Static titles can move server-side (`head.md`); titles that react to page state stay
   on the client.
 - **Login throttling is on by default** in `auth.Attempt`: 5 tries a minute per login and
-  IP address, then a 429. Don't port PHP's own limiter next to it, or both count. It is a
+  client network (an IPv4 address or an IPv6 `/64`). After that JSON gets a 429, and a
+  browser goes back to the form with an error on the login field. Don't port PHP's own limiter next to it, or both count. It is a
   token bucket; PHP's `RateLimiter` is a fixed window. Keep PHP's user-facing message and
   note the difference.
 - **Maintenance mode** (`down`/`up`) doesn't exist. Use the proxy or load balancer.
