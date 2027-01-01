@@ -41,9 +41,9 @@ NAME_RE = re.compile(r"--- FAIL: (\S+)|^test (\S+) \.\.\. FAILED|^(\S.*) --- FAI
 # Go's "FAIL<tab>package" is no proof: it also prints that when no test ran.
 FAIL_RE = re.compile(r"^test result: FAILED", re.M)
 # Whole tool lines only, so a test that talks about build failures doesn't match.
-# Go (with -json the line is in the "Output" field), cargo, and rustdoc for a doctest.
+# Go, cargo, and rustdoc for a doctest.
 BUILD_RE = re.compile(
-    r'^(?:\{.*"Output":")?FAIL(?:\t|\\t)\S+ \[(?:build|setup) failed\]'
+    r"^FAIL\t\S+ \[(?:build|setup) failed\]"
     r"|^error: could not compile `[^`]+` \("
     r"|^Couldn't compile the test\.$",
     re.M,
@@ -86,16 +86,7 @@ def run_command():
         sys.exit(f"can't run the test command: {error}")
     if stopped:  # the signal came before `tests` was set
         kill_tests()
-    while True:
-        try:
-            output = "".join(tests.communicate(timeout=0.5))
-            break
-        except subprocess.TimeoutExpired:
-            # A helper that left the process group can hold the pipes open. Don't wait for it.
-            if stopped:
-                tests.wait()
-                return "UNCLEAR", "(stopped)", ""
-    output = re.sub(r"\x1b\[[0-9;]*m", "", output)
+    output = re.sub(r"\x1b\[[0-9;]*m", "", "".join(tests.communicate()))
     names = sorted({"".join(groups) for groups in NAME_RE.findall(output)})
     exit_code = f"exit {tests.returncode}"
     if BUILD_RE.search(output):  # first: other packages may still run, and fail
