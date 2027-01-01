@@ -33,7 +33,7 @@ echo "Generated $(date -u +%Y-%m-%dT%H:%MZ)."
 
 section "Framework version"
 if [ "$FW" = go ]; then
-  grep -E '^(go |(require )?\s*go\.laravel\.com|replace)' go.mod | sed 's/^/- /'
+  grep -E '^(go |(require)?\s*go\.laravel\.com|replace)' go.mod | sed 's/^/- /'
   command -v go >/dev/null && go list -m -f '- resolved: {{.Path}} {{.Version}} {{.Dir}}' go.laravel.com 2>/dev/null
 else
   grep -E 'laravel-rust' Cargo.toml | sed 's/^/- /'
@@ -125,7 +125,7 @@ find resources/views -type f 2>/dev/null | sed 's/^/- view: /'
 
 section "Non-framework dependencies (each needs an equivalent on the other side)"
 if [ "$FW" = go ]; then
-  awk '/^require \(/{f=1;next} f&&/^\)/{f=0} f&&!/indirect/{print "- " $1 " " $2} /^require [^(]/&&!/indirect/{print "- " $2 " " $3}' go.mod | grep -v 'go.laravel.com'
+  awk '/\/\/[ \t]*indirect(;|[ \t]*$)/{next} /^require[ \t]*\(/{f=1;next} f&&/^\)/{f=0} f{print "- " $1 " " $2} /^require[ \t]+[^( \t]/{print "- " $2 " " $3}' go.mod | grep -v 'go.laravel.com'
 else
   awk '/^\[dependencies\]/{f=1;next} /^\[/{f=0} f&&NF{print "- " $0}' Cargo.toml | grep -v 'laravel-rust'
 fi
