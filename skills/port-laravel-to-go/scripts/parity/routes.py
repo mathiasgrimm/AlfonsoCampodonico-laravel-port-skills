@@ -9,12 +9,14 @@
       (last path segment, case and underscores ignored, so `go.laravel.com/middleware.StartSession`
       and `laravel::session::start_session` both compare as `startsession`). Middleware names
       differ between frameworks; read the diff, don't expect zero.
-      Exit 1 when routes are missing on either side.
+      Exit 1 when routes are missing on either side, or when there are none to compare.
 
 Go and Rust emit [{"methods": [...], "uri", "name", "handler", "middleware": [...]}].
 PHP emits [{"method": "GET|HEAD", "uri" (no leading slash), "name", "action", "middleware"}],
 often after deprecation noise on stdout; anything before the first `[` is skipped.
 URIs are compared with a leading slash. PHP middleware like `Authenticate:api` compares as `Authenticate`.
+Catch-alls are shown as `{*name}`. PHP lists them as plain `{name}`, so a diff against PHP can't
+tell a catch-all from an ordinary parameter: check those by hand.
 Go lists `/up`; Rust doesn't. Rust always lists `/_workflow/resume`. PHP lists package routes.
 """
 import json
@@ -44,12 +46,13 @@ def short(name):
 
 
 def uri(r):
-    # Go writes catch-alls as {name...}, Rust and PHP as {name}.
-    return "/" + re.sub(r"\{(\w+)\.\.\.\}", r"{\1}", str(r.get("uri", "")).lstrip("/"))
+    # Go writes catch-alls as {name...}, Rust as {*name}, except its fallback: {fallback}.
+    path = re.sub(r"\{(\w+)\.\.\.\}", r"{*\1}", str(r.get("uri", "")).lstrip("/"))
+    return "/" + path.replace("{*fallback}", "{fallback}")
 
 
 def key(r):
-    return (methods(r), uri(r))
+    return (methods(r), uri(r).replace("{*", "{") if php else uri(r))
 
 
 if len(sys.argv) < 3 or sys.argv[1] not in ("table", "diff"):
@@ -71,8 +74,13 @@ def keep(r):
     return not any(p.search(uri(r)) for p in ignore)
 
 
-src = {key(r): r for r in load(sys.argv[2]) if keep(r)}
-dst = {key(r): r for r in load(sys.argv[3]) if keep(r)}
+src_rows = [r for r in load(sys.argv[2]) if keep(r)]
+dst_rows = [r for r in load(sys.argv[3]) if keep(r)]
+if not src_rows and not dst_rows:
+    sys.exit("nothing to compare: no routes on either side")
+php = any("method" in r for r in src_rows + dst_rows)
+src = {key(r): r for r in src_rows}
+dst = {key(r): r for r in dst_rows}
 missing = sorted(set(src) - set(dst))
 extra = sorted(set(dst) - set(src))
 for k in missing:
