@@ -1,5 +1,6 @@
-"""Regression test for replay.php, against a stub PHP app that answers with the body it received."""
+"""Regression tests for replay.php, against a stub PHP app that answers with the body it received."""
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -24,6 +25,9 @@ return new class {
     private $content;
 
     public function make() { return $this; }
+    public function bootstrap() {}
+    public function connection() { return $this; }
+    public function getDatabaseName() { return '/real.sqlite'; }
     public function handle($content) { $this->content = $content; $this->headers = $this; return $this; }
     public function get() { return 'application/json'; }
     public function getStatusCode() { return 200; }
@@ -33,10 +37,10 @@ return new class {
 """
 
 
-@unittest.skipUnless(shutil.which("php"), "needs php")
+# In CI a missing PHP has to fail.
+@unittest.skipUnless(shutil.which("php") or "CI" in os.environ, "needs php")
 class ReplayPhpTest(unittest.TestCase):
-    def test_body_is_sent_as_recorded(self):
-        body = '{"empty":{},"nested":{"list":[],"object":{}},"price":10.0}'
+    def replay(self, body, env):
         with tempfile.TemporaryDirectory() as temp:
             for path, content in {
                 "vendor/autoload.php": AUTOLOAD,
@@ -45,11 +49,20 @@ class ReplayPhpTest(unittest.TestCase):
             }.items():
                 Path(temp, path).parent.mkdir(exist_ok=True)
                 Path(temp, path).write_text(content)
-            run = subprocess.run(
+            return subprocess.run(
                 ["php", "-d", "display_errors=stderr", REPLAY, temp, Path(temp, "requests.json")],
-                capture_output=True, text=True, check=True,
+                capture_output=True, text=True, env={**os.environ, **env},
             )
+
+    def test_body_is_sent_as_recorded(self):
+        body = '{"empty":{},"nested":{"list":[],"object":{}},"price":10.0,"path":"a/é"}'
+        run = self.replay(body, {})
         self.assertEqual(json.loads(run.stdout)[0]["body"], body)
+
+    def test_another_database_than_the_copy_is_refused(self):
+        run = self.replay("{}", {"PARITY_ENV": "DB_DATABASE=/copy.sqlite"})
+        self.assertEqual((run.returncode, run.stdout), (1, ""))
+        self.assertIn("/real.sqlite", run.stderr)
 
 
 if __name__ == "__main__":
