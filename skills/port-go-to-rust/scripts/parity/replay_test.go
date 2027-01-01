@@ -49,6 +49,10 @@ func TestReplay(t *testing.T) {
 	if dir == "" {
 		t.Skip("PARITY_DIR not set")
 	}
+	dir, err := filepath.Abs(dir) // the app resolves a relative SQLite path from its own root
+	if err != nil {
+		t.Fatal(err)
+	}
 	scheme := os.Getenv("PARITY_AUTH_SCHEME")
 	if scheme == "" {
 		scheme = "Bearer"
@@ -85,8 +89,12 @@ func TestReplay(t *testing.T) {
 		}
 	}
 
-	client := laraveltest.New(t, bootstrap.Options(), laraveltest.Env(env))
-	mustUseCopy(t, config.From(client.Context()).Database, env)
+	options := bootstrap.Options()
+	if options.DB != nil {
+		t.Fatal("bootstrap.Options() sets DB, which replaces the copied database: leave it nil for the replay")
+	}
+	client := laraveltest.New(t, options, laraveltest.Env(env))
+	mustUseCopy(t, config.From(client.Context()).Database, "sqlite://"+database)
 
 	var requests []replayRequest
 	mustReadJSON(t, filepath.Join(dir, "requests.json"), &requests)
@@ -151,16 +159,16 @@ func TestReplay(t *testing.T) {
 	}
 }
 
-// mustUseCopy stops before the first request if code in the app, such as Configure, chose another
-// database than env. It reads the config only: opening a SQLite file can already change it.
-func mustUseCopy(t *testing.T, databases config.Database, env map[string]string) {
+// mustUseCopy stops before the first request unless the app's default database is the copy alone.
+// It reads the config only: opening a SQLite file can already change it.
+func mustUseCopy(t *testing.T, databases config.Database, url string) {
 	t.Helper()
 	used := databases.Connection
 	if databases.Default != "" {
 		used = databases.Connections[databases.Default]
 	}
-	if used.URL != env["DATABASE_URL"] || used.WriteURL != env["DB_WRITE_URL"] || strings.Join(used.ReadHosts, ",") != env["DB_READ_HOSTS"] {
-		t.Fatalf("the app's default database isn't %s: its code sets another URL, WriteURL or ReadHosts", env["DATABASE_URL"])
+	if used.URL != url || used.WriteURL != "" || len(used.ReadHosts) > 0 {
+		t.Fatalf("the app's default database isn't just %s: its code or PARITY_GO_ENV sets another URL, WriteURL or ReadHosts", url)
 	}
 }
 
