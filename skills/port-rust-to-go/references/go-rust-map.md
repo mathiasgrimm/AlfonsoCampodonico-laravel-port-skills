@@ -215,6 +215,8 @@ To override env for one test:
 | 6 | validation, which lists every problem | `boot`: provider `boot()`, then `booted` callbacks |
 | 7 | `services.New` runs once, eagerly | services built lazily on first `Inject`/`resolve` |
 
+Idle connections: Go closes them after 2 minutes, fixed (`go:src/serve.go`); Rust after 75 seconds (`SERVER_IDLE_TIMEOUT`, `0` = never). Keep it above the proxy's own idle timeout.
+
 Shutdown: `SERVER_SHUTDOWN_TIMEOUT` defaults to 20s on both. A request still running at the deadline gets a 503.
 
 ---
@@ -499,6 +501,7 @@ pub async fn publish(
 | Args parsing | `flag.FlagSet` + `Arguments()` (`Name, Description, Required, Many`), values in `c.Args` (strings) | clap, typed params; doc comments are help text |
 | Injection | `services.From(ctx)` | params `Inject<T>`, `Section<T>`, `&Application` |
 | Aliases | `Aliases() []string` | `#[command("x", visible_alias = "y")]` |
+| One at a time (`--isolated`) | `Isolation(args []string) console.Isolation{Always, ID, ExpiresAfter, ExitCode}` | `#[command(.., isolatable)]`, or `isolated` for always; `isolated_for` sets the expiry |
 | Long running / ticks | `LongRunning() bool`, `WithTicks() bool` | `#[command(.., long_running)]`, `with_ticks` |
 | Exit code | `console.Exit(n)`; error -> printed, reported, exit 1; misuse -> 2 | return `u8` or `Ok(n)` |
 | Ctrl+C default | cancels ctx; an error wrapping it exits 130 | terminates immediately |
@@ -771,7 +774,7 @@ impl ServiceProvider for Billing {
 | `urls.Route(r, "users.show", "user", 1)` | `route!(users::show, 1)?` |
 | `urls.TemporarySignedRoute(r, name, 30*time.Minute, ...)` | `url::temporary_signed_route(h, 30.minutes(), ..)?` |
 | `middleware.ValidateSignature{Ignore: ...}` | `ValidateSignature::ignore([..])` |
-| `m.TrustedProxies = []string{..}` | `middleware.trust_proxies([..])` |
+| `m.TrustedProxies = []string{..}`, `m.TrustedHeaders = []string{..}` | `middleware.trust_proxies([..])`, `middleware.trust_forwarded_headers([..])` |
 | `Register(app *laravel.Registrar) error` | `impl ServiceProvider { fn register(&self, app: &mut Registrar) }` |
 | `laraveltest.Env(map)` | `.with_env("K", "V")` / `.with_envs([..])` |
 
@@ -900,6 +903,11 @@ pub async fn show(post: Post) -> laravel::Result<..>      // handler arg
 let post: Post = request.model("post").await?;            // in middleware
 route.get("/posts/{post:slug}", posts::show);
 ```
+
+**Nested routes (run): only Rust scopes the child by itself.** In `/users/{user}/posts/{post:slug}` Rust looks the post up among that user's posts. Go's `model.FromRoute` finds any post with that slug, also another user's.
+
+- Rust to Go: resolve the child with `model.Related[models.Post](&user).FromRoute(r)` on every nested route with a custom key, and on every route with `scope_bindings`. Otherwise one user can open another user's record.
+- Go to Rust: `model.Related(..)` becomes `.scope_bindings()` when the child binds by its id. A Go route that was unscoped on purpose needs `.without_scoped_bindings()`; two models without a relationship are a 500.
 
 The 404 body differs: see 5.2.
 
@@ -1666,6 +1674,7 @@ Headline answer to "can the ported app run against the existing production datab
 | Default connection name | `DB_CONNECTION`, and the app doesn't boot when that name isn't in `cfg.Database.Connections`; leave it unset for a single `DATABASE_URL` | `DB_CONNECTION` (via `Database::from_env(env)`), `postgres` in the skeleton's `.env.example` |
 | Pool size | `DB_MAX_CONNECTIONS` (default 10) | `ConnectionConfig::new(url).max_connections(20)`; `acquire_timeout` default 30 s |
 | Named connections | `cfg.Database.Connections map[string]config.Connection{URL, MaxConnections, TimePrecision, WriteURL, ReadHosts, Sticky}` | `database.add_connection("reporting", ConnectionConfig::new(url))` in `src/config/database.rs` `#[config::section]` |
+| PgBouncer and other transaction-mode poolers (run) | `?default_query_exec_mode=exec` in `DATABASE_URL` | `?statement_cache_capacity=0`. Change it when you copy the URL: Rust ignores Go's parameter without a word, and Go fails every query with Rust's |
 | Time precision | `DB_TIME_PRECISION`, default microseconds (`go:src/config/database.go` `databaseFromEnv`) | `DB_TIME_PRECISION`, `.time_precision(0)` per connection |
 | Session init SQL | `cfg.Database.Init` | `.initialize(sql)` |
 | SQLite create-if-missing | file created if its directory exists: `DATABASE_URL=sqlite:storage/database.sqlite` | needs `?mode=rwc`: `sqlite://storage/app/database.sqlite?mode=rwc` |
@@ -1903,7 +1912,7 @@ Post::destroy([1, 2, 3]).await?;
 |---|---|---|
 | Hide a field | `json:"-"` | `#[serde(skip)]` |
 | Secrets | `crypt.Encrypted[T]` without `json:"-"` fails encoding at runtime | `PasswordHash`, `RememberToken`, `Encrypted<T>` without `#[serde(skip)]` fail to **compile** |
-| Unloaded relation | `omitzero` on the field drops nil/empty | unloaded relationships skipped automatically |
+| Unloaded relation | `omitzero` on the field drops nil/empty. With `model.Model` embedded in the model, a relation that was loaded but has no row is sent as `null`, as Rust does; without it the key is missing (run) | unloaded relationships skipped automatically, loaded without a row `null` |
 | Key case | `json:"..."` tags (Go default: Field name, so add tags) | snake_case by default; `#[serde(rename_all = "camelCase")]` works |
 | Timestamps | RFC 3339 Nano, `Z`, minimal fraction | jiff Display, `Z`, minimal fraction (e.g. `2005-08-07T23:19:49.123Z`) |
 | Decimals | JSON string | JSON string |
@@ -2173,7 +2182,9 @@ Rust macros: `rust:crate/laravel-rust-database-macros/src/tables.rs`.
 | `workflow_*` | identical | yes | yes | yes | in-flight runs reference handler names; drain first |
 | password resets | **no table on either side**: tokens live in the cache under key `password_reset:web:<user id>` (`go:src/auth/passwords.go` `resetKey`, `rust:crate/laravel-rust/src/auth/passwords.rs` `key`) | n/a | **no** | **no** | cache entry shape differs: Go `{"signature", "created"(int64)}` (`LIFETIME`), Rust `{"hash", "created"(ms u128)}` (`Entry`); outstanding reset links die at cutover, and in Rust a Go entry answers 500 (D) |
 
-Tested on SQLite, PostgreSQL and MySQL: the two frameworks' migrations build the same tables, and after the switch `migrate` has nothing to run.
+| `agent_conversations`, `agent_conversation_messages` | Go: `user_id`, `agent`, `pending_state`, `parts`, UUID message ids. Rust: `participant_type`, `participant_id`, `meta`, `payload`, integer message ids | **no** | **no** | **no** | same names, other columns (run): D, section 17 |
+
+Tested on SQLite, PostgreSQL and MySQL: except for the AI tables (compared on SQLite), the two frameworks' migrations build the same tables, and after the switch `migrate` has nothing to run.
 
 **Configured table names.** Go helpers read the configured names (`cfg.Cache.Table`, `LockTable`, `Queue.Connections["database"].Table`, `Failed.Table`, `Batches.Table`, `Batches.JobsTable`, `Session.Table`, `Features.Table`). Rust's table macros hard-code the default names, while Rust runtime config still lets you point at other names (`SESSION_TABLE`, `DB_FEATURE_TABLE`, cache `lock_table` default `cache_locks`). If a Go app renamed a framework table, give Rust the same name in its config **and** write out the macro's migration with that name, under the source's migration name, so it is recorded as run and a fresh database still gets the right table. Never rename or recreate the live table.
 
@@ -2438,7 +2449,8 @@ Both doc trees have the same file per topic (`authentication.md` ... `feature-fl
 | Unique job locks | same key; the payload's `ttl` is written differently | drain the queues | read |
 | Workflow runs in progress | same tables; resuming not tried | finish or cancel the runs | read |
 | Schedule overlap locks | NO: different hash | stop the old scheduler before you start the new one | read |
-| Stored files (local, s3) | YES | same roots `storage/app/private`, `storage/app/public` | read |
+| AI conversations (`agent_conversations`, `agent_conversation_messages`) | NO: same table names, other columns | section 17, before the switch | schema run, rest read |
+| Stored files (local, s3) | YES, except a Rust S3 disk with `AWS_PREFIX`: Go has no such setting | same roots `storage/app/private`, `storage/app/public`; with a prefix, put it in front of every path in Go | read |
 
 **On SQLite** the two write timestamps in different text formats (C, section 6.2). Run: Rust treats Go's same-day cache locks as expired and runs Go's delayed jobs at once; Go's worker leaves Rust's due jobs waiting until the next UTC day. Drain the queues, delayed jobs included.
 
@@ -2924,6 +2936,7 @@ ProcessPodcast { podcast }.dispatch().on_connection("redis").on_queue("podcasts"
 | `queue.DelayUntil(t)` | `.delay(timestamp)` |
 | `queue.DispatchSync(ctx, job)` | `job.dispatch_sync().await?` |
 | `queue.Bulk(ctx, jobs...)` | `queue::bulk(jobs).on_queue(..).await?` |
+| `queue.NewChain(..).Catch(cb)`: `cb` has `Catch(ctx, err) error` and is listed in `jobs.All` | `queue::chain(..).catch(cb)`: `#[callback] impl` with `async fn catch(self, error)` |
 | unique: `queue.Options{Unique: true}` or `{UniqueFor: time.Hour}` + `UniqueID() string` | `#[job(unique)]` or `#[job(unique_for = 1.hours())]` + `fn unique_id(&self)` |
 | `queue:"model"` tag; `*M` / `[]M` | plain model field; `Option<M>` / `Vec<M>` |
 | `queue.Options{FailWhenMissingModels: true}` | `#[job(fail_when_missing_models)]` |
@@ -3093,7 +3106,9 @@ Evidence: `go:docs/feature-flags.md` #defining-features, #listing-your-features,
 
 ## 17. AI SDK
 
-Same providers, tiers and env (`AI_PROVIDER`, `ANTHROPIC_API_KEY`, ..). Go `ai.Prompt("..").Instructions("..").Run(r)`, `ai.Agent("name")` values; Rust `ai::prompt("..").await?`, `ai::agent("instructions")`, `#[ai::agent(..)]`, with the `ai` Cargo feature (the version is 0.7; the `version = "1"` in rust:docs/ai.md doesn't exist). Stored conversations: tables `agent_conversations` and `agent_conversation_messages` from Go `ai.CreateTables`, Rust `laravel::ai::tables!()`. Whether one reads the other's messages was not tried: test it on a copy before you promise a user their chat history.
+Same providers, tiers and env (`AI_PROVIDER`, `ANTHROPIC_API_KEY`, ..). Go `ai.Prompt("..").Instructions("..").Run(r)`, `ai.Agent("name")` values; Rust `ai::prompt("..").await?`, `ai::agent("instructions")`, `#[ai::agent(..)]`, with the `ai` Cargo feature (the version is 0.7; the `version = "1"` in rust:docs/ai.md doesn't exist).
+
+**Stored conversations don't cross.** Go `ai.CreateTables` and Rust `laravel::ai::tables!()` make tables with the same two names and different columns (9.2 in section C), and neither side can set another name. With the same migration name, `migrate:status` shows nothing pending and the first stored conversation fails; with a new name, `CREATE TABLE` fails. The user decides, on a copy first: rename the old tables and start with empty ones, so the history stays readable with your own queries, or also convert the rows. Never drop them.
 
 ---
 

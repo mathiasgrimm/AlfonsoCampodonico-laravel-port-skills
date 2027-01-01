@@ -82,6 +82,9 @@ An app on an older framework version is recorded as it is. Upgrading Go first is
 project of its own, because an upgrade can change the behaviour that has to stay; the baseline
 is the app that runs today. The map describes 0.7.0, so check an older app's calls against its
 own docs and its framework's `docs/upgrade.md`.
+Two old behaviours are in the data. Before 0.6 a few models had another default table
+name (`feedbacks`, `mediums`): name the table on the target's model. Before 0.3, generated ULIDs
+were uppercase: the target writes lowercase, and PostgreSQL and SQLite compare by case.
 
 ### 2. Write the port plan
 
@@ -216,6 +219,8 @@ Verified against both frameworks; details and evidence are in `references/go-rus
   declare `anyone`, `authenticated` or `authorize(..)` or they don't compile.
 - **`ExpectsJSON` is `expects_json()`**, true on every API route on both sides.
   `wants_json()` reads only `Accept`, like Go's `WantsJSON`. Don't swap them.
+- **Nested routes:** Rust scopes `{post:slug}` to the parent model in the URL by itself; Go
+  didn't unless the handler used `model.Related`. See the map's section B, 1.3.
 - **Queries:** Rust `like` is `ILIKE` on Postgres (use `like_case_sensitive`); each
   `filter(..)` is parenthesised and ANDed, so build `OR`s inside one expression. A
   non-optional `BelongsTo` fails to eager-load when the parent row is missing (Go gave
@@ -262,6 +267,8 @@ section D says which, with the details and a plan for the switch.
   data: show the user section 0.1 of the map's section D, and try it on a copy.
 - **Give the target its own `CACHE_PREFIX`.** In a shared cache, the other app's rate limiter
   entries answer 500 on throttled routes, and so do Go's open password-reset links in Rust.
+- **AI conversations don't cross.** Both frameworks use the same two table names with different
+  columns. See section 17 of the map's section D before you add that migration.
 - **Framework tables** (`cache`, `cache_locks`, `jobs`, `failed_jobs`, `job_batches`,
   `job_batch_jobs`, `sessions`, `features`, `personal_access_tokens`, workflow tables) have
   the same columns. Neither side has a password-reset table.
