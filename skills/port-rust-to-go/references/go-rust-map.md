@@ -2406,25 +2406,94 @@ Both doc trees have the same file per topic (`authentication.md` ... `feature-fl
 
 ## 0. Cutover verdict (same APP_KEY, same database)
 
-| Item | Survives Go->Rust? | Survives Rust->Go? | Why (short) |
-|---|---|---|---|
-| Logged-in sessions (cookie or database driver) | NO | NO | Session payload shape differs; auth key/ID type differ (section 1.3) |
-| Remember-me cookie `remember_web` | NO (for integer IDs) | NO | Same cookie crypto, same JSON keys, but Go writes `"id":"42"` (string), Rust writes `"id":42` (typed `U::Id`) |
-| API tokens you store yourself (e.g. SHA-256 in `users.api_token`) | YES | YES | Neither framework owns a token format; both docs use hex SHA-256 of the bearer token |
-| Password hashes (`users.password`) | YES | YES | Both bcrypt, both write `$2y$`, both accept `$2y$/$2b$/$2a$`, same 72-byte limit, `BCRYPT_ROUNDS` default 12 |
-| Encrypted columns / `crypt` payloads | YES (strings) / YES if JSON shape matches (structs) | same | Byte-identical payload format (base64 JSON `{iv,value,mac,tag}`, HMAC-SHA256 hex MAC, same ciphers, same `APP_PREVIOUS_KEYS`) |
-| Cached values (`cache` table / Redis) | YES if prefix + JSON shape match | same | Same tables/columns, same `<slug>_cache_` prefix rule, JSON values on both; struct field names and time formats must match |
-| Password-reset links already emailed | NO | NO | Same cache key `password_reset:web:<id>`, different JSON field (`signature` vs `hash`) |
-| Email-verification links already emailed | likely YES | likely YES | Same `{id}/{hash}` (sha1 hex of email) + signed URL HMAC-SHA256 over raw APP_KEY string; route path must be kept |
-| In-flight user jobs (`jobs` table / Redis / SQS) | ONLY with explicit, matching job names and field names | same | Envelope is the same (version 1, same keys, same tables, same Redis keys). Default job names and default field names differ |
-| In-flight framework jobs (queued mail, SMS, Slack, broadcast, notification, workflow advance) | NO | NO | Go names `laravel.mail.deliver`; Rust names `laravel.mail.deliver.v1` etc.; data shapes differ |
-| In-flight queued listeners | NO (by default) | NO | Go queues a separate job type; Rust queues the event itself under the listener's path |
-| Workflow runs in progress | tables YES; resuming NOT verified | same | Identical 5 tables and step kinds; workflow names default differently; advance job name differs |
-| Feature flag values (`features` table) | YES with the same flag names | YES | Same table, same scope keys `User|42`, `__laravel_global`, `__laravel_null` |
-| Schedule overlap locks | NO (brief overlap risk) | NO | Same `framework/schedule-<sha256>` prefix, different hash inputs |
-| Stored files (local / s3 disks) | YES | YES | Same disk roots `storage/app/private`, `storage/app/public` |
+"Run" means: written by one 0.7.0 app, used by the other, in both directions, on SQLite, PostgreSQL 18 and MySQL 8.4, with the database cache, queue and session drivers. "Read" means read in both sources, not run. Nothing in this table needs a change to your tables; only two-factor needs a change to data, and that is the user's decision (section 0.1).
 
-Plan: expect every user to be logged out once (sessions + remember cookies), drain queues before switching (or name every job/listener explicitly on both sides), and set `CACHE_PREFIX` explicitly.
+| Item | Survives the move, either way? | What to do | Proof |
+|---|---|---|---|
+| Password hashes (`users.password`) | YES | nothing: both write bcrypt `$2y$`, `BCRYPT_ROUNDS` default 12 | run |
+| Encrypted columns, `crypt` payloads | YES | same JSON field names for structs; keep `APP_PREVIOUS_KEYS` | run |
+| Built-in API tokens (`personal_access_tokens`) | YES, with scopes and expiry | same user table; the prefix only matters for new tokens | run |
+| API tokens you store yourself (SHA-256 hex) | YES | hash the same bytes | read |
+| Signed and temporary URLs, email verification links | YES | keep the route path | run |
+| Feature flag values (`features` table) | YES | same flag names; in Go give the model `FeatureScope()` returning `feature.KeyOf("User", u.ID)` | run |
+| `migrations` rows | YES | same migration names; `migrate` then has nothing to run | run |
+| Cached values you wrote | YES if the JSON shape matches, but use a new prefix anyway, see below | target gets its own `CACHE_PREFIX` | run |
+| Logged-in sessions | NO: everyone logs in again | tell the users | run |
+| Remember-me cookie `remember_web` | NO with integer ids: Go writes `"id":"42"`, Rust `"id":42` | same login | run; string and UUID ids only read |
+| A form that was open during the switch | NO: 403 with `X-CSRF-Error: token-mismatch`, the input is lost | switch at a quiet moment | run |
+| Two-factor (`users.two_factor`) | NO: **500 at login** for every user who has it on, until the column is converted | section 0.1 | run |
+| Password reset links already sent | NO. Go->Rust with a shared cache: 500, also when the user asks for a new link, until the entry expires after an hour | own `CACHE_PREFIX`: the old link gives a normal 422, a new one works | run |
+| Rate limiter counters | NO: with a shared cache, **500 on every throttled route** whose key is still there | own `CACHE_PREFIX`; counters start at zero | run |
+| Your queued jobs, delayed jobs, batches | only with the same explicit name on both sides (Go `JobName()`, Rust `#[job(name = "..")]`) and the same field names; default names end in `failed_jobs` | drain the queues, or name the jobs first | run |
+| `failed_jobs` rows | both list them in `queue:failed`; a retry needs the shared name | retry before the switch | list run, retry read |
+| Queued mail, notifications, SMS, Slack, broadcasts, workflow steps, AI calls | NO: other job names | drain the queues | read |
+| Queued listeners | NO by default | drain the queues | read |
+| Unique job locks | same key; the payload's `ttl` is written differently | drain the queues | read |
+| Workflow runs in progress | same tables; resuming not tried | finish or cancel the runs | read |
+| Schedule overlap locks | NO: different hash | stop the old scheduler before you start the new one | read |
+| Stored files (local, s3) | YES | same roots `storage/app/private`, `storage/app/public` | read |
+
+**On SQLite** the two write timestamps in different text formats (C, section 6.2). Run: Rust treats Go's same-day cache locks as expired and runs Go's delayed jobs at once; Go's worker leaves Rust's due jobs waiting until the next UTC day. Drain the queues, delayed jobs included.
+
+Plan for the switch: stop the scheduler, let the workers empty every queue (delayed jobs too), stop the source, run the two-factor conversion if the user chose it, start the target with its own `CACHE_PREFIX`, run `migrate:status` and expect nothing pending. Never clear the source's cache or tables as part of it: the user needs them to go back. Going back has the same limits in the other direction, so tell the user before the switch.
+
+### 0.1 Two-factor
+
+The encrypted JSON is `{secret, last_step, recovery_codes, enabled_at}` on both, but Go writes `secret` as base64 text and Rust as an array of 20 numbers. Each fails to decode the other's. Ask the user: convert the column at the switch, or switch off two-factor for those accounts and have them set it up again. Never set the column to `null` without asking, since that quietly removes the second factor.
+
+A conversion is one pass over `users` with the source stopped. After it the source can't read the column, so keep the old values: `create table two_factor_before_port as select id, two_factor from users where two_factor is not null`. Try it on a copy of the database first. Both versions below were run on all three databases; a second run changes nothing.
+
+Go -> Rust, a command in the Rust app (crate `base64`):
+```rust
+let rows: Vec<(i64, String)> = db::table("users")
+    .select(["id", "two_factor"])
+    .filter(!col("two_factor").is_null())
+    .get()
+    .await?;
+for (id, old) in rows {
+    let mut stored: serde_json::Value = crypt::decrypt(&old)?;
+    let Some(secret) = stored["secret"].as_str() else { continue }; // already converted
+    stored["secret"] = serde_json::json!(STANDARD.decode(secret)?);
+    db::table("users")
+        .filter(col("id").eq(id) & col("two_factor").eq(&old))
+        .update(values! { two_factor: crypt::encrypt(&stored)? })
+        .await?;
+}
+```
+Rust -> Go, a command in the Go app:
+```go
+type row struct {
+	ID        int64
+	TwoFactor string
+}
+rows, err := db.Table("users").Select("id", "two_factor").WhereNotNull("two_factor").Get[row](ctx)
+if err != nil {
+	return err
+}
+for _, r := range rows {
+	stored, err := crypt.Decrypt[map[string]any](ctx, r.TwoFactor)
+	if err != nil {
+		return err
+	}
+	numbers, ok := stored["secret"].([]any)
+	if !ok {
+		continue // already converted
+	}
+	secret := make([]byte, len(numbers))
+	for i, n := range numbers {
+		secret[i] = byte(n.(float64))
+	}
+	stored["secret"] = secret // []byte encodes as base64 text
+	payload, err := crypt.Encrypt(ctx, stored)
+	if err != nil {
+		return err
+	}
+	if _, err := db.Table("users").WhereEq("id", r.ID).WhereEq("two_factor", r.TwoFactor).
+		Update(ctx, db.Values{"two_factor": payload}); err != nil {
+		return err
+	}
+}
+```
 
 ---
 
@@ -2441,7 +2510,10 @@ type User struct {
 	Password        string     `json:"-"`
 	RememberToken   *string    `json:"-"`
 }
-// fields read BY NAME: ID, Password, RememberToken
+// auth.Authenticatable, value receivers:
+func (u User) AuthIdentifier() string { return strconv.FormatInt(u.ID, 10) }
+func (u User) AuthPassword() string   { return u.Password }
+func (u User) AuthRememberToken() string { /* "" when nil */ }
 Middleware: func(m *laravel.Middleware, cfg *config.Config) {
 	m.Web.Append(auth.Session[models.User]{})            // after StartSession
 	// m.Web.Append(auth.Session[models.User]{Username: "username"})
@@ -2450,9 +2522,9 @@ Middleware: func(m *laravel.Middleware, cfg *config.Config) {
 Rust (`src/models/user.rs`, `src/app.rs`):
 ```rust
 #[model]
-#[derive(Authenticatable)]          // reads id, password, remember_token
+#[derive(Authenticatable)]          // reads id, password, remember_token, two_factor
 pub struct User {
-    pub id: i64,
+    pub id: u64,
     pub email: String,
     pub email_verified_at: Option<Timestamp>,
     #[serde(skip)] pub password: PasswordHash,                 // not Serialize: must skip
@@ -2464,17 +2536,20 @@ Application::configure().with_auth(|auth, _| { auth.session::<model::Users<User>
 Evidence: `go:docs/authentication.md` #your-user-type, #the-session-middleware, `rust:docs/authentication.md` #your-user-type, #registering-a-guard.
 
 - Go hides secrets with `json:"-"`; Rust forces it at compile time (`PasswordHash`, `RememberToken`, `Encrypted<T>` do not implement `Serialize`).
-- Custom user lookup: Go embeds `auth.ModelUsers[User]` and overrides `Find` / `FindForLogin`, registered with `Users: []laravel.UserProvider{laravel.Users[models.User](models.Users{})}` (`go:docs/authentication.md` #finding-users-yourself). Rust implements the provider for `auth.session::<P>()`; the docs suggest middleware for suspended accounts instead (`rust:docs/authentication.md` #registering-a-guard).
-- Auth pages: Go uses route names `login`, `dashboard`/`home`, `password.reset`, `verification.notice`, `verification.verify` (`go:docs/authentication.md` #naming-pages). Rust uses attributes `#[laravel::auth::page(login|home|reset_password|verification_notice|verify_email)]` on handlers (`rust:docs/authentication.md` #marking-pages).
+- Custom user lookup: Go embeds `auth.ModelUsers[User]` and overrides `Find` / `FindForLogin` / `FindByEmail` (no row, or `auth.ErrUserNotFound` to turn a found user away), registered with `Users: []laravel.UserProvider{laravel.Users[models.User](models.Users{})}` (`go:docs/authentication.md` #finding-users-yourself). Rust implements the provider for `auth.session::<P>()`; the docs suggest middleware for suspended accounts instead (`rust:docs/authentication.md` #registering-a-guard).
+- Auth pages: Go uses route names `login`, `dashboard`/`home`, `password.reset`, `password.confirm`, `two-factor.challenge`, `verification.notice`, `verification.verify` (`go:docs/authentication.md` #naming-pages). Rust uses attributes `#[laravel::auth::page(login|home|reset_password|confirm_password|two_factor_challenge|verification_notice|verify_email)]` on handlers (`rust:docs/authentication.md` #marking-pages).
 
 ### 1.2 Login, logout, current user
 
 | Go | Rust |
 |---|---|
 | `auth.Attempt(r, email, pw, remember) error` | `auth.attempt(&email, &pw).remember(b).await?` (returns the user) |
+| `auth.AttemptThrottled(r, email, pw, remember, rate.PerMinute(3))` | `auth.attempt(&email, &pw).throttle(Limit::per_minute(3)).await?` |
 | `auth.Validate[models.User](r, email, pw) (*User, error)` (nil = bad creds) | `auth.validate(&email, &pw).await? -> Option<User>` |
 | `auth.Login(r, &user, remember)` | `auth.login(&user).remember(true).await?` |
 | `auth.Logout(r)` | `auth.logout().await?` |
+| `auth.LogoutCurrentDevice(r)`, `auth.LogoutOtherDevices(r, pw)` | `auth.logout_current_device()`, `auth.logout_other_devices(&pw)` |
+| `auth.RequirePassword{}` + `auth.ConfirmPassword(r, pw)` | `RequirePassword` + `auth.confirm_password(&pw)` |
 | `auth.UpdatePassword(r, pw)` (hashes, logs out other devices) | `auth.update_password(&pw).await?` |
 | `auth.CheckPassword(r, pw) bool`, rule `auth.CurrentPassword` | `#[validate(current_password)]` |
 | `r.User[models.User]()` (nil for guest) | extractor `Authenticated<User>` (derefs to `User`) |
@@ -2489,7 +2564,9 @@ Evidence: `go:src/auth/guard.go` `Attempt`, `Validate`, `go:src/auth/auth.go` `U
 Semantic notes:
 - Go loads the session user before the handler (DB error fails the request in middleware; `r.User` cannot fail). Rust loads lazily and caches per request, so `auth.user().await?` is fallible.
 - Wrong credentials: both return a validation error "These credentials do not match our records." on the username field, `422` for JSON (`go:src/auth/guard.go` `failed`, `rust:docs/authentication.md` #attempting-a-login).
+- Both throttle logins by default: five attempts a minute per login and client network, then a message on the login field, or a 429 for JSON. An app written for 0.1 had no such limit.
 - Both rehash on login when `BCRYPT_ROUNDS` changed.
+- Both dispatch the same auth events (`LoggedIn`, `LoginFailed`, `PasswordReset`, `LoginThrottled`, ..): Go `auth.LoggedIn[models.User]`, Rust `laravel::auth::events::LoggedIn<User>`.
 - No logged-in user in jobs/commands: Go has `auth.WithUser(ctx, &user)` so `auth.User`/`auth.Authorize` work in a job (`go:src/auth/auth.go` `WithUser`). Rust has no equivalent; call the policy on the model (`user.can(...)`, `user.authorize(...)`).
 
 ### 1.3 Session and remember-cookie wire format (why sessions do NOT survive)
@@ -2499,7 +2576,7 @@ Semantic notes:
 | User in session | two dot keys: `_auth.web.id` (string) and `_auth.web.fingerprint` -> `{"_auth":{"web":{"id":"42","fingerprint":"<hex>"}}}` | one key `_auth.web` = `Stored{id: U::Id, fingerprint}` -> `{"_auth":{"web":{"id":42,"fingerprint":"<hex>"}}}` |
 | Session store payload | `{"token","data":{...},"flash_new","flash_old","previous_url"}` | flat Laravel attributes `{"_token", "_flash":{"new","old"}, "_previous":{"url"}, ...}` |
 | Cookie driver value | `{"id","session":{...payload...},"expires"}` | `{"id","data":{...attributes...},"expires"}` |
-| `remember_web` cookie plaintext | `{"id":"42","token":"..","fingerprint":".."}` | `{"id":42,"token":"..","fingerprint":".."}` |
+| `remember_web` cookie plaintext | `{"id":"42","token":"..","fingerprint":"..","expires":..}` | `{"id":42,"token":"..","fingerprint":"..","expires":..}` |
 | Fingerprint | hex HMAC-SHA256(current raw key, password hash) | same (`hmac::sign(key, [hash])`) |
 | Cookie encryption | `crypt` payload of `hex(HMAC-SHA1(key, name+"v2"))+"|"+value` | same |
 | Session ID | 40 alphanumerics | 40 alphanumerics |
@@ -2507,7 +2584,7 @@ Semantic notes:
 
 Evidence: `go:src/session/session.go` `UserIDKey`, `payload`, `go:src/middleware/session.go` `cookiePayload`, `go:src/auth/guard.go` `rememberCookie`, `fingerprintKey`, `remembered`, `go:src/cookie/cookie.go` `Encrypt`, `Decrypt`; `rust:crate/laravel-rust-http/src/auth/mod.rs` `INTENDED`, `Id`, `SESSION_KEY`; `.../auth/guard.rs` `COOKIE`, `Stored`, `Remembered`; `.../session/mod.rs` `start`, `previous_url`, `USER_ID_KEY`; `.../session/middleware.rs` `CookiePayload`, `decode`, `encode`; `.../cookie/mod.rs` `pull`, `forget`; `rust:crate/laravel-rust-core/src/crypt/hmac.rs`.
 
-Result: the encrypted cookies decrypt on both sides (same crypto), but the decoded session is unreadable (shape) and the remember cookie fails `serde`/`json.Unmarshal` on the `id` type, so the user is treated as a guest and the cookie is forgotten. Nothing breaks; everyone logs in again. A `String` `Id` in Rust would match Go's remember cookie, but the session payload still would not.
+Result: the encrypted cookies decrypt on both sides (same crypto), but the decoded session is unreadable (shape) and the remember cookie fails `serde`/`json.Unmarshal` on the `id` type, so the user is treated as a guest and the cookie is forgotten. Nothing breaks; everyone logs in again (run). With a `String` or UUID id the two remember cookies have the same shape, so they may log users back in (read, not run); the session payload still differs.
 
 ### 1.4 Stateless auth (API tokens) and optional auth on public routes
 
@@ -2515,10 +2592,10 @@ Go:
 ```go
 func User(r *web.Request) (*models.User, error) {
 	token := r.BearerToken()
-	if token == "" { return nil, nil }
+	if token == "" { return nil, auth.ErrUserNotFound }
 	sum := sha256.Sum256([]byte(token))
-	user, err := model.Query[models.User]().Where("api_token", "=", hex.EncodeToString(sum[:])).First(r)
-	return auth.Found(&user, err)           // not-found -> nil, nil
+	user, err := model.Query[models.User]().WhereEq("api_token", hex.EncodeToString(sum[:])).First(r)
+	return &user, err                       // no row = no user
 }
 route.Middleware(auth.Via(apitokens.User)).Get("/me", users.Me)
 ```
@@ -2528,7 +2605,7 @@ Rust:
 pub struct ApiTokens;
 impl RequestGuard for ApiTokens {
     type User = User;
-    async fn user(&self, request: &Request) -> laravel::Result<Option<User>> {
+    async fn user(&self, request: &mut Request) -> laravel::Result<Option<User>> {
         let Some(token) = request.bearer_token() else { return Ok(None) };
         User::first_where(User::api_token.eq(hex::encode(Sha256::digest(token)))).await
     }
@@ -2537,12 +2614,32 @@ route.middleware(Authenticate::via::<ApiTokens>()).group(|route| { route.get("/m
 ```
 Evidence: `go:docs/authentication.md` #stateless-authentication, `go:src/auth/middleware.go` `Via`, `rust:docs/authentication.md` #request-guards.
 
-- Both guards are required-only: nil/`None` -> `401` (JSON) or login redirect. Neither has an "optional" mode.
-- Optional auth (public route that still sees the viewer): both real ports wrote their own middleware. Go port stores the user under its own context key (`go:port/api/auth.go`, `ResolveUser`); `auth.WithUser(ctx, &user)` is the framework hook if you want `auth.User`/`auth.Can` to work. Rust port inserts `CurrentUser(user)` into `request.extensions_mut()` and reads it with `request.extension::<CurrentUser>()` (`rust:port/src/http/auth.rs`).
+- No user -> `401` (JSON) or login redirect. Public routes that still see the viewer: Go `auth.Via(apitokens.User).Optional()`, Rust `Authenticate::via::<ApiTokens>().optional()`. Several guards: `.Or(..)` / `.or::<G>()`, and `.OrSession()` / `.or_session()`.
+- A middleware that an older app wrote for optional auth can go, once the route diff and the replay show the same answers.
 - Go needs `crypto/sha256` + `encoding/hex` (stdlib); Rust needs `cargo add sha2 hex`.
 - Login/logout/update_password on session-less routes: Go returns an error ("needs a session"), Rust a server error.
 
-### 1.5 Testing auth
+### 1.5 Built-in API tokens
+
+| | Go | Rust |
+|---|---|---|
+| turn on | `m.Tokens = true`, `m.TokenPrefix = "acme_"` in `bootstrap/app.go` | `auth.tokens().prefix("acme_")` in `with_auth` |
+| table | `auth.CreateTokensTable` | `laravel::auth::tokens_table!()` |
+| issue | `auth.CreateToken(r, &user, "ci", auth.WithScopes("orders:read"), auth.ExpiresIn(d))`, then `.PlainText()` | `PersonalAccessToken::create(&user, "ci").scopes(["orders:read"]).expires_in(d).await?` |
+| protect | `auth.Authenticate{}`, `auth.RequireScopes(..)`, `auth.RequireAnyScope(..)` | `Authenticate`, `RequireScopes::all([..])`, `RequireScopes::any([..])` |
+| check | `auth.TokenCan(r, "orders:read")` | `user.token_can("orders:read")` |
+| list, revoke | `auth.Tokens`, `auth.FindToken`, `token.Revoke(r)`, `auth.RevokeAllTokens` | `PersonalAccessToken::of`, `::find`, `token.revoke()`, `::revoke_all` |
+| prune | `auth:prune-tokens --hours` | same |
+
+- Same plain text, same digest, same `scopes` JSON: tokens issued before the move keep working, a missing scope gives 403 and an expired token 401 (run). Don't issue new ones.
+- Both need the session guard registered, also in an app with only an API: the tokens use its user provider.
+- Not Sanctum: a `personal_access_tokens` table with `tokenable_type` came from PHP. Keep the source's own guard for it, never run the framework's migration over it.
+
+### 1.6 Two-factor
+
+Go: field `TwoFactor *crypt.Encrypted[auth.TwoFactorCredentials]` with `json:"-"`, methods `TwoFactorAccount()` and `TwoFactorCredentials()`; `auth.Attempt` returns `auth.ErrTwoFactorRequired`, then `auth.CompleteTwoFactorChallenge(r, code)`. Rust: field `two_factor: Option<Encrypted<TwoFactorCredentials>>` with `#[serde(skip)]`; `auth.attempt` stops with the redirect, then `two_factor.challenge(&code)` on `TwoFactor<User>`. `auth.Login` / `auth.login` skip the challenge on both: use `auth.LoginWithTwoFactor` / `auth.login(&user).with_two_factor()`. JSON logins get `{"two_factor":true}` on both. The stored secret differs: section 0.1.
+
+### 1.7 Testing auth
 
 | Go | Rust |
 |---|---|
@@ -2557,18 +2654,18 @@ Evidence: `go:docs/authentication.md` #testing, `rust:docs/authentication.md` #t
 
 ## 2. Authorization
 
-Go: an ability is a function `func(user *U) error` returned by a constructor; Rust: a `#[policy]` impl with methods.
+Go: an ability is a function `func(ctx context.Context, user *U) error` returned by a constructor; Rust: a `#[policy]` impl with methods.
 
 Go (`policies/posts.go`):
 ```go
 func UpdatePost(post *models.Post) auth.Ability[models.User] {
-	return func(user *models.User) error {
+	return func(_ context.Context, user *models.User) error {
 		if user.ID != post.UserID { return auth.Deny("You do not own this post.") }
 		return nil
 	}
 }
 func ViewPost(post *models.Post) auth.GuestAbility[models.User] { // user may be nil
-	return func(user *models.User) error { return auth.Allow(post.Published || user != nil && user.ID == post.UserID) }
+	return func(_ context.Context, user *models.User) error { return auth.Allow(post.Published || user != nil && user.ID == post.UserID) }
 }
 if err := auth.Authorize(r, policies.UpdatePost(&post)); err != nil { return web.Fail(err) }
 canDelete, err := auth.Can(r, policies.DeletePost(&post))
@@ -2595,18 +2692,19 @@ let can_delete = user.can(PostPolicy::delete, &post).await?;
 | `auth.DenyWithStatus(401)` | `Access::deny_with_status(401)` |
 | `auth.Ability[U]` / `auth.GuestAbility[U]` (nil user) | method taking `&User` / `Option<&User>` |
 | admin bypass: wrap abilities (`orAdmin(...)`) | `fn before(user, ability) -> Option<bool>` hook |
-| DB-querying ability: constructor takes `ctx`, returns `error` | `pub async fn ... -> laravel::Result<Access>` |
+| DB-querying ability: use the ability's own `ctx` | `pub async fn ... -> laravel::Result<Access>` |
 | extra args: constructor args `policies.MovePost(&post, &cat)` | tuple `user.authorize(PostPolicy::move_to, (&post, &cat))` |
 | no record: `policies.CreatePost()` | `user.authorize(PostPolicy::create, ())` |
 | `auth.Authorize(ctx, ability)`, `auth.Can(ctx, ability)` | `user.authorize/can`, `auth.authorize`, `request.authorize/can` |
-| `auth.Allows(&user, ability)`, `auth.AuthorizeFor(&user, ability)`, or call `ability(&user)` | `user.can(..)`, `team.authorize(..)` (`impl Authorizable for Team {}`) |
+| `auth.Allows(ctx, &user, ability)`, `auth.AuthorizeFor(ctx, &user, ability)` | `user.can(..)`, `team.authorize(..)` (`impl Authorizable for Team {}`) |
 | form `func (UpdatePost) Authorize(r) error` | `#[validate(authorize(PostPolicy::update, route("post")))]` |
 | view `{{if can (updatePost .Post)}}` | pass `can` data into Jinja: `{% if can.update %}` |
 
 Evidence: `go:src/auth/policy.go` `unauthorized`, `Allow`, `go:docs/authorization.md` #writing-policies, `rust:docs/authorization.md` #writing-policies, `rust:crate/laravel-rust-http/src/auth/policy.rs` `UNAUTHORIZED`.
 
 - Default denial on both: `403` "This action is unauthorized." (`go:src/auth/policy.go` `unauthorized`, `rust:crate/laravel-rust-http/src/auth/policy.rs` `UNAUTHORIZED`). JSON body key `message` on both (test examples assert `message`).
-- Guest hitting a non-guest ability: Go returns unauthenticated; Rust `Option<&User>` must be declared to allow guests.
+- Guest hitting a non-guest ability: `403` from `Authorize`, `false` from `Can`, on both.
+- Inertia props: Go passes `policies.UpdatePost(&post).Allowed` as a lazy prop; Rust computes the `can` data.
 
 ---
 
@@ -2622,14 +2720,14 @@ Evidence: `go:src/auth/policy.go` `unauthorized`, `Allow`, `go:docs/authorizatio
 | `auth.VerifyEmail[models.User](r)` | `verification.verify().await?` |
 | `auth.ErrInvalidVerificationLink` (403) | `InvalidVerificationLink` / `InvalidSignature` (403) |
 | `auth.RequireVerifiedEmail{}` | `RequireVerifiedEmail` |
-| `user.EmailVerifiedAt != nil` | `#[derive(MustVerifyEmail)]`, `user.has_verified_email()` |
+| `auth.MustVerifyEmail`: methods `HasVerifiedEmail()`, `EmailForVerification()` | `#[derive(MustVerifyEmail)]`, `user.has_verified_email()` |
 | test: `emails.Queued[auth.ResetPasswordEmail]()` | `mail::fake()` ... |
 
 Evidence: `go:docs/passwords.md`, `go:docs/verification.md`, `rust:docs/passwords.md`, `rust:docs/verification.md`.
 
 Wire:
-- Reset token cache entry: same key `password_reset:web:<id>`, same signed value `token + "\n" + email`, same HMAC-SHA256 hex, 60-minute lifetime, 60-second resend window. Field names differ: Go `{"signature","created"}`, Rust `{"hash","created"}`. Outstanding reset links break across the switch. (`go:src/auth/passwords.go` `resetEntry`, `SendResetLinkWith`, `resetKey`; `rust:crate/laravel-rust/src/auth/passwords.rs` `LIFETIME`, `RESEND_WINDOW`, `Entry`)
-- Verification link: `{id}` + `{hash}` = hex SHA-1 of the email on both, 60-minute temporary signed route (`go:src/auth/verification.go` `VerificationLink`, `emailHash`; `rust:crate/laravel-rust-http/src/auth/verification.rs` `verify_of`). Signed URLs: both HMAC-SHA256 hex keyed with the raw `APP_KEY` string (`go:src/urls/signed.go` `sign`, `mac`; `rust:crate/laravel-rust-http/src/routing/signed.rs` `sign_path`, `signing_key`). Keep the same route path (Go docs use `/email/verify/{id}/{hash}`, Rust docs `/verify-email/{id}/{hash}`); links already sent only work if the path matches. Not tested end to end.
+- Reset token cache entry: same key `password_reset:web:<id>`, same signed value `token + "\n" + email`, same HMAC-SHA256 hex, 60-minute lifetime, 60-second resend window. Field names differ: Go `{"signature","created"}`, Rust `{"hash","created"}`. Outstanding reset links break across the switch: section 0 has the 500 and its remedy. (`go:src/auth/passwords.go` `resetEntry`, `SendResetLinkWith`, `resetKey`; `rust:crate/laravel-rust/src/auth/passwords.rs` `LIFETIME`, `RESEND_WINDOW`, `Entry`)
+- Verification link: `{id}` + `{hash}` = hex SHA-1 of the email on both, 60-minute temporary signed route (`go:src/auth/verification.go` `VerificationLink`, `emailHash`; `rust:crate/laravel-rust-http/src/auth/verification.rs` `verify_of`). Signed URLs: both HMAC-SHA256 hex keyed with the raw `APP_KEY` string (`go:src/urls/signed.go` `sign`, `mac`; `rust:crate/laravel-rust-http/src/routing/signed.rs` `sign_path`, `signing_key`). Keep the same route path (Go docs use `/email/verify/{id}/{hash}`, Rust docs `/verify-email/{id}/{hash}`); links already sent only work if the path matches (run, with the source's path kept).
 
 ## 4. Social login
 
@@ -2652,7 +2750,7 @@ Same env (`GOOGLE_CLIENT_ID`, `..._REDIRECT_URI`, `GITHUB_URL`), same migration 
 | `hash.Make(ctx, pw) (string, error)` | `hash::make(&pw).await? -> PasswordHash` (runs on `spawn_blocking`) |
 | `hash.Check(pw, hashed) bool` (no ctx) | `hash::check(&pw, &hash).await -> bool` |
 | `hash.NeedsRehash(ctx, hashed)` | `hash::needs_rehash(&hash)` |
-| `hasher.CheckLogin(pw, hashed)` (`""` = no user) | `hash::check_login(&pw, Option<&PasswordHash>)` |
+| `hash.From(ctx).CheckLogin(pw, hashed)` (`""` = no user) | `hash::check_login(&pw, Option<&PasswordHash>)` |
 | rule `hash.Password` on a `string` field | field type `laravel::hash::Password` + `#[validate(password)]` |
 | `hash.ErrTooLong` (422, "The password may not be longer than 72 bytes.") | same message, `MAX_PASSWORD_BYTES = 72` |
 | `hash.Hasher{Rounds: n}`, `MinRounds`/`MaxRounds` | `valid_rounds(n)` 4..=31 |
@@ -2690,14 +2788,14 @@ Traps:
 
 | Go | Rust |
 |---|---|
-| mailable: struct with `Build() mail.Message` | `#[derive(Mailable)] #[mail(subject = "..", view = "..")]` or `impl Mailable { fn build(&self) -> laravel::Result<Message> }` |
+| mailable: struct with `Build(ctx context.Context) mail.Message` | `#[derive(Mailable)] #[mail(subject = "..", view = "..")]` or `impl Mailable { fn build(&self) -> laravel::Result<Message> }` |
 | `mail.To(user).Send(ctx, m)` | `mail::to(&user).send(m).await?` |
 | `mail.To(user).Queue(ctx, m)` | `mail::to(&user).queue(m).await?` |
 | `mail.Queue(ctx, m)` (recipient inside `Build`) | `mail::queue(m).await?` (`#[mail(to)]` field) |
 | `mail.Use("ses")` | `mail::mailer("ses")` |
 | `.CC(..).BCC(..)`, `.OnConnection(..).OnQueue(..).Delay(..)` | `.cc(..).bcc(..)`, `.on_connection(..).on_queue(..).delay(..)` |
 | `mail.Addr("a@b", "Name")`, `func (u User) MailAddress() mail.Address` | `("a@b", "Name")`, `impl From<&User> for Address` |
-| `mail.AttachData(b, name)`, `AttachFile`, `AttachURL` | `#[mail(attach)]` field |
+| `mail.AttachData(b, name)`, `AttachFile`, `AttachURL` | `#[mail(attach)]` field, `Attachment::from_path`, `::from_url` |
 | `mail.Render(r, m)` | `mail::render(m)` |
 | (none) | `send_background(m)?` |
 
@@ -2705,7 +2803,7 @@ Evidence: `go:docs/mail.md`, `rust:docs/mail.md`. Queued mail in Go is rendered 
 
 ### 7.2 Notifications
 
-Go: `func (n InvoicePaid) Messages(user *models.User) (notification.Messages, error)` returning `{Mail: ..., Channels: []any{sms.Text{..}, slack.Message{..}}}`. Rust: `#[notification] impl InvoicePaid { fn mail(&self, user: &User) -> impl Mailable; fn sms(..) -> String; fn slack(..) -> laravel::Result<Message> }`.
+Go: `func (n InvoicePaid) Messages(ctx context.Context, user *models.User) (notification.Messages, error)` returning `{Mail: ..., Channels: []any{sms.Text{..}, slack.Message{..}}}`. Rust: `#[notification] impl InvoicePaid { fn mail(&self, user: &User) -> impl Mailable; fn sms(..) -> String; fn slack(..) -> laravel::Result<Message> }`.
 Routing: Go methods `MailAddress()`, `SMSNumber() string`, `SlackRoute() slack.Route`; Rust traits `ReceivesMail::mail_address -> Option<Address>`, `ReceivesSms::sms_number -> Option<PhoneNumber>`, `ReceivesSlack::slack_route -> Option<Route>`. Sending: `notification::to(&user).queue(n).await?` / `.send(n)`. Evidence: `go:docs/notifications.md` #writing-notifications, `rust:docs/notifications.md` #writing-notifications.
 
 ### 7.3 Slack and SMS
@@ -2733,6 +2831,7 @@ Evidence: `go:docs/slack.md`, `go:docs/sms.md`, `rust:docs/slack.md`, `rust:docs
 | broadcast | `laravel.broadcast.deliver` (`go:src/broadcasting.go` `JobName`) | `laravel.broadcast.deliver.v1` (`rust:crate/laravel-rust-events/src/broadcast.rs` `NAME`) |
 | workflow advance | `laravel.workflow.advance` (`go:src/workflow/advance.go` `JobName`) | `laravel.workflow.advance.v1` |
 | search sync | `laravel.search.sync` | `laravel.search.sync` |
+| AI | `laravel.ai.classify`, `.image`, `.audio`, `.transcribe` | `laravel.ai.classify`; the others not found |
 
 Rust names found with `grep -rho '"laravel\.[a-z_.0-9]*"'` over the rust crates. Drain these queues before switching.
 
@@ -2768,15 +2867,15 @@ Same disks and roots (`local` = `storage/app/private`, `public` = `storage/app/p
 | `cache.Flexible(ctx, k, fresh, stale, fn)` | `cache::flexible(k, fresh, stale, async \|\| ..)` |
 | `cache.Increment(ctx, k, by) (int64, bool, error)` (negative to decrement) | `cache::increment(k, by) -> Option<i64>`, `cache::decrement` |
 | `cache.IncrementOrAdd(ctx, k, by, ttl)` | `cache::increment_or_add(k, by, ttl)` |
-| `cache.Forget`, `cache.Flush`, `cache.Memo(r)` | `cache::forget`, `cache::flush`, `cache::memo()?` |
-| `cache.Named(ctx, "database")` | `cache::store("database")?` |
-| `cache.Lock(ctx, name, ttl)`, `cache.RestoreLock(ctx, name, owner)` | `cache::lock(name, ttl)?`, `cache::restore_lock(name, &owner)?` |
+| `cache.Forget`, `cache.Flush`, `cache.Memo()` | `cache::forget`, `cache::flush`, `cache::memo()?` |
+| `cache.Use("database")`, then the same methods | `cache::store("database")?` |
+| `cache.Lock(name, ttl)`, `cache.RestoreLock(name, owner)` | `cache::lock(name, ttl)?`, `cache::restore_lock(name, &owner)?` |
 | migration `cache.CreateTables` | `laravel::cache::tables!()` |
 
 Evidence: `go:src/cache/context.go` `Memo`, `go:docs/cache.md`, `rust:docs/cache.md`.
 
 Wire:
-- Prefix: `CACHE_PREFIX`, else `slug(APP_NAME) + "_cache_"` on both (`go:src/config/config.go` `FromEnv`, `slug`; `rust:crate/laravel-rust-core/src/config/cache.rs` `from_env`, `prefix`). Go's slug is its own (ASCII letters/digits joined by `_`); Rust uses `slug_with("_")` (`.../config/app.rs` `slug`). Set `CACHE_PREFIX` explicitly so the two cannot diverge.
+- Prefix: `CACHE_PREFIX`, else `slug(APP_NAME) + "_cache_"` on both (`go:src/config/config.go` `FromEnv`, `slug`; `rust:crate/laravel-rust-core/src/config/cache.rs` `from_env`, `prefix`). Go's slug is its own (ASCII letters/digits joined by `_`); Rust uses `slug_with("_")` (`.../config/app.rs` `slug`). At the switch set a `CACHE_PREFIX` that differs from the source's: some framework entries share a key but not a format (section 0).
 - Values: JSON on both (`go:src/cache/cache.go` `decode`, `encode`; `rust:crate/laravel-rust-cache/src/cache/repository.rs` `encode`, `decode`).
 - Database store: tables `cache` (`key`,`value`,`expiration` timestamp) and `cache_locks` (`key`,`owner`,`expiration`) on both (`go:src/cache/database.go` `Put`, `AcquireLock`; `rust:crate/laravel-rust/src/cache/database.rs` `value_expiration`, `lock_expiration`, `get`).
 - Flexible metadata key `laravel:flexible:created:<key>` (Unix ms) on both (`go:src/cache/cache.go` `flexibleCreated`; `rust:crate/laravel-rust-cache/src/cache/repository.rs` `flexible_created_key`).
@@ -2808,16 +2907,17 @@ pub struct ProcessPodcast { pub podcast: Podcast }
 impl ProcessPodcast {
     async fn handle(self) -> laravel::Result<()> { Ok(()) }
 }   // discovered automatically
-let id = ProcessPodcast { podcast }.dispatch().await?;
+let id = ProcessPodcast { podcast }.dispatch().await?; // Option: None when a unique job is skipped
 ProcessPodcast { podcast }.dispatch().on_connection("redis").on_queue("podcasts").delay(10.minutes()).await?;
 ```
 
 | Go | Rust |
 |---|---|
-| `queue.Dispatch(ctx, job) (queue.JobID, error)` | `job.dispatch().await? -> JobId` |
+| `queue.Dispatch(ctx, job) (queue.JobID, error)`, `""` when a unique job is skipped | `job.dispatch().await? -> Option<JobId>` |
 | `queue.DelayUntil(t)` | `.delay(timestamp)` |
-| sync: `QUEUE_CONNECTION=sync` | `job.dispatch_sync().await?` |
-| bulk | `queue::bulk(jobs).on_queue(..).await?` |
+| `queue.DispatchSync(ctx, job)` | `job.dispatch_sync().await?` |
+| `queue.Bulk(ctx, jobs...)` | `queue::bulk(jobs).on_queue(..).await?` |
+| unique: `queue.Options{Unique: true}` or `{UniqueFor: time.Hour}` + `UniqueID() string` | `#[job(unique)]` or `#[job(unique_for = 1.hours())]` + `fn unique_id(&self)` |
 | `queue:"model"` tag; `*M` / `[]M` | plain model field; `Option<M>` / `Vec<M>` |
 | `queue.Options{FailWhenMissingModels: true}` | `#[job(fail_when_missing_models)]` |
 | `queue.Options{RetryFor, MaxErrors, DebounceFor, MaxWait}` | `#[job(retry_for = .., max_errors = .., debounce_for = .., max_wait = ..)]` |
@@ -2840,10 +2940,10 @@ What differs, and must be pinned for a job to cross:
 1. `job` name. Go default `app/jobs.ProcessPodcast` (`go:src/queue/job.go` `define`, `defaultName`); Rust default module path `app::jobs::ProcessPodcast` (`rust:docs/queues.md` #job-names). Give every job the same explicit name: Go `JobName()`, Rust `#[job(name = "..")]`.
 2. `data` field names. Go default is the Go field name (`PodcastID`), Rust serde default is `podcast_id`. Add `json:"podcast_id"` tags in Go or `#[serde(rename = "PodcastID")]` in Rust.
 3. Value encodings inside `data`: Go `time.Time` vs Rust `Timestamp`, Go `time.Duration` (int nanoseconds) vs Rust spans, nil slices (`encoding/json/v2` writes `[]`).
-4. `context` / `hidden_context`: produced by different log-context systems; an unknown shape fails the job in Go ("the context of the job .. couldn't be read", `go:src/queue/payload.go` restore).
+4. `context` / `hidden_context`: same keys, written by each framework's log context; an unknown shape fails the job in Go ("the context of the job .. couldn't be read", `go:src/queue/payload.go` restore).
 5. Framework jobs never cross (section 7.4). Queued listeners never cross by default (section 11).
 
-Answer: yes for plain user jobs whose name and fields are pinned identically and whose payload has no `context`; otherwise drain the queue first.
+Answer: yes for user jobs whose name and fields are pinned identically, batches and delayed jobs included (run; not with a `context`); otherwise drain the queue first. Unique jobs need the same default cache store for all dispatchers and workers, so don't run both apps' workers side by side.
 
 ---
 
@@ -2887,7 +2987,7 @@ Evidence: `go:docs/events.md` #queued-listeners, #queue-options, `rust:docs/even
 | `s.Shell("..")`, `s.Job(job).OnQueue(..)` | `schedule.shell(..)`, `schedule.job(job).on_queue(..)` |
 | `.WeeklyOn(time.Monday, "08:00")` | `.weekly_on(Weekday::Monday, "08:00")` |
 | `.Skip(func(ctx) (bool, error))` | `.skip(async \|\| bool)`, `.when(async \|\| ..)` |
-| `.WithoutOverlapping()`, `.OnOneRunner()`, `s.UseCache(cache.Named(ctx, "database"))` | `.without_overlapping()`, `.on_one_runner()` (Go name), `schedule.use_cache("database")` |
+| `.WithoutOverlapping()`, `.OnOneRunner()`, `s.UseCache(cache.Use("database"))` | `.without_overlapping()`, `.on_one_runner()` (Go name), `schedule.use_cache("database")` |
 | `.Before(fn)`, `.OnSuccess(func(ctx, schedule.Result) error)` | hooks (see docs) |
 
 All times in UTC on both. Interrupt key `laravel:schedule-interrupt` on both. Overlap lock `framework/schedule-<sha256>` on both, but hashed from different fields (`go:src/schedule/task.go` `lockName` vs `rust:crate/laravel-rust-schedule/src/schedule/task.rs` `mutex_name`), so a lock held by a Go run does not block the Rust run during the switch.
@@ -2923,7 +3023,7 @@ func (e OrderShipped) BroadcastOn() []broadcast.Channel {
 	return []broadcast.Channel{broadcast.Private(fmt.Sprintf("orders.%d", e.OrderID))}
 }
 // optional: BroadcastWith() any, BroadcastAs() string, BroadcastWhen() bool
-func Channels(channel *routing.Channels) { channel.Private("orders.{order}", order) }
+func Channels(channel *routing.Channels) { channel.Private("orders.{order}", order) } // func order(r *web.Request, user *models.User) (bool, error)
 ```
 Rust:
 ```rust
@@ -2953,7 +3053,7 @@ Evidence: `go:docs/broadcasting.md` #custom-broadcasts, #authorizing-subscriptio
 | `workflow.CreateTables(ctx)` | `laravel::workflow::tables!()` |
 | `app.WorkflowStore("dynamodb", ..)` | store trait (see docs) |
 
-Tables identical (`workflow_runs`, `workflow_steps`, `workflow_waits`, `workflow_resumes`, `workflow_attributes`, same columns and indexes) and step kinds `step`/`sleep`/`wait` identical (`go:src/workflow/migration.go` `CreateTables`, `go:src/workflow/store.go` `KindStep`, `KindSleep`; `rust:docs/workflows.md` migration, `rust:crate/laravel-rust-workflow/src/workflow/store.rs` `from_name`). Default workflow name differs (`app/workflows.Checkout` vs module path; `go:docs/workflows.md` #defining-workflows, `rust:docs/workflows.md` #defining-workflows), and the advance job name differs (section 7.4). Resuming a Go run from Rust is not verified; finish or cancel runs before the switch unless you test it.
+Tables identical (`workflow_runs`, `workflow_steps`, `workflow_waits`, `workflow_resumes`, `workflow_attributes`, same columns and indexes) and step kinds `step`/`sleep`/`wait` identical (`go:src/workflow/migration.go` `CreateTables`, `go:src/workflow/store.go` `KindStep`, `KindSleep`; `rust:docs/workflows.md` migration, `rust:crate/laravel-rust-workflow/src/workflow/store.rs` `from_name`). Default workflow name differs (`app/workflows.Checkout` vs module path; `go:docs/workflows.md` #defining-workflows, `rust:docs/workflows.md` #defining-workflows), and the advance job name differs (section 7.4). Resuming a Go run from Rust is not verified; finish or cancel runs before the switch unless you test it. `workflow:recover` picks up runs that stalled for 15 minutes, so don't leave the source's scheduler running next to the target.
 
 ## 16. Feature flags
 
@@ -2984,6 +3084,12 @@ Evidence: `go:docs/feature-flags.md` #defining-features, #listing-your-features,
 
 ---
 
+## 17. AI SDK
+
+Same providers, tiers and env (`AI_PROVIDER`, `ANTHROPIC_API_KEY`, ..). Go `ai.Prompt("..").Instructions("..").Run(r)`, `ai.Agent("name")` values; Rust `ai::prompt("..").await?`, `ai::agent("instructions")`, `#[ai::agent(..)]`, with the `ai` Cargo feature (the version is 0.7; the `version = "1"` in rust:docs/ai.md doesn't exist). Stored conversations: tables `agent_conversations` and `agent_conversation_messages` from Go `ai.CreateTables`, Rust `laravel::ai::tables!()`. Whether one reads the other's messages was not tried: test it on a copy before you promise a user their chat history.
+
+---
+
 ## Cheat-sheet rows
 
 | Go | Rust |
@@ -2997,7 +3103,8 @@ Evidence: `go:docs/feature-flags.md` #defining-features, #listing-your-features,
 | `r.User[models.User]()` | `user: Authenticated<User>` |
 | `auth.User[models.User](ctx)` | `auth.user().await?` |
 | `auth.Via(guardFn)` | `Authenticate::via::<G>()` with `impl RequestGuard for G` |
-| `auth.Found(&u, err)` | `User::first_where(..).await` (returns `Option`) |
+| `auth.Via(guardFn).Optional()` | `Authenticate::via::<G>().optional()` |
+| `auth.CreateToken(r, &u, "ci", ..)` | `PersonalAccessToken::create(&u, "ci").await?` |
 | `auth.WithUser(ctx, &u)` | (none; use `u.can(..)`) |
 | `auth.Authorize(r, policies.UpdatePost(&p))` | `user.authorize(PostPolicy::update, &p).await?` |
 | `auth.Can(r, ability)` | `user.can(Policy::m, &x).await?` |
@@ -3019,8 +3126,8 @@ Evidence: `go:docs/feature-flags.md` #defining-features, #listing-your-features,
 | `storage.Use("s3")` | `storage::disk("s3")?` |
 | `cache.Get[T](r, k)` -> `(v, ok, err)` | `cache::get::<T>(k).await?` -> `Option<T>` |
 | `cache.Remember(r, k, ttl, fn)` | `cache::remember(k, ttl, async \|\| ..).await?` |
-| `cache.Named(r, "db")` | `cache::store("db")?` |
-| `cache.Lock(r, n, ttl)` | `cache::lock(n, ttl)?` |
+| `cache.Use("db")` | `cache::store("db")?` |
+| `cache.Lock(n, ttl)` | `cache::lock(n, ttl)?` |
 | `queue.Dispatch(r, job)` | `job.dispatch().await?` |
 | `func (J) JobName() string` | `#[job(name = "..")]` |
 | `queue:"model"` | plain model field |
@@ -3052,11 +3159,14 @@ Evidence: `go:docs/feature-flags.md` #defining-features, #listing-your-features,
 | Password-change fingerprint | same algorithm | same | go:src/auth/guard.go `fingerprint`, `fingerprintMatches`; rust:crate/laravel-rust-http/src/auth/guard.rs `fingerprint`, `fingerprint_matches` |
 | `users.password` bcrypt hashes | valid, no rehash at same rounds | valid | go:src/hash/hash.go `Make`, `NeedsRehash`; rust:crate/laravel-rust-core/src/hash/mod.rs `make`, `check` |
 | `users.remember_token` column | readable; tokens only used via cookie (lost) | same | go:src/auth/guard.go `rememberedBy`; rust:crate/laravel-rust-http/src/auth/guard.rs `load` |
+| Built-in API tokens, scopes, expiry | valid (run) | valid (run) | go:src/auth/tokens.go; rust:docs/api-authentication.md |
+| `users.two_factor` | NOT readable, 500 at login; convert | same | section 0.1; go:docs/two-factor-authentication.md; rust:docs/two-factor-authentication.md |
+| Rate limiter entries | NOT readable, 500; own `CACHE_PREFIX` | same | run |
 | Self-made API token hashes (SHA-256 hex) | same | same | go:docs/authentication.md #stateless-authentication; rust:docs/authentication.md #request-guards |
 | Password reset tokens in cache | NOT valid (`signature` vs `hash`) | NOT valid | go:src/auth/passwords.go `resetEntry`; rust:crate/laravel-rust/src/auth/passwords.rs `Entry` |
-| Email verification links | valid if route path matches (not tested) | same | go:src/auth/verification.go `VerificationLink`, `emailHash`; rust:crate/laravel-rust-http/src/auth/verification.rs `verify_of`; go:src/urls/signed.go `sign`, `mac`; rust:crate/laravel-rust-http/src/routing/signed.rs `sign_path` |
+| Email verification links | valid if route path matches (run) | same | go:src/auth/verification.go `VerificationLink`, `emailHash`; rust:crate/laravel-rust-http/src/auth/verification.rs `verify_of`; go:src/urls/signed.go `sign`, `mac`; rust:crate/laravel-rust-http/src/routing/signed.rs `sign_path` |
 | Social provider column values | same strings | same | go:src/auth/social/social.go `Google`; rust:crate/laravel-rust/src/auth/social/mod.rs `GOOGLE` |
-| Cache key prefix | same rule; set `CACHE_PREFIX` | same | go:src/config/config.go `FromEnv`; rust:crate/laravel-rust-core/src/config/cache.rs `from_env` |
+| Cache key prefix | same rule; give the target another `CACHE_PREFIX` | same | go:src/config/config.go `FromEnv`; rust:crate/laravel-rust-core/src/config/cache.rs `from_env` |
 | Cache tables `cache`, `cache_locks` | same | same | go:src/cache/database.go `DatabaseStore`; rust:crate/laravel-rust/src/cache/database.rs `value_expiration`, `lock_expiration` |
 | Cache values (JSON) | readable if shapes match | same | go:src/cache/cache.go `checkDecodes`, `decodeError`; rust:crate/laravel-rust-cache/src/cache/repository.rs `decode` |
 | Flexible-cache created key | same | same | go:src/cache/cache.go `flexibleCreated`; rust:crate/laravel-rust-cache/src/cache/repository.rs `flexible_created_key` |
@@ -3079,20 +3189,19 @@ Evidence: `go:docs/feature-flags.md` #defining-features, #listing-your-features,
 
 NOT FOUND in Rust (present in Go):
 - `auth.WithUser(ctx, &user)` (log a user into a job/listener context).
-- `auth.Allows(&user, ability)` / `auth.AuthorizeFor` as free functions (use `user.can` / `.authorize` on an `Authorizable` value).
+- `auth.Allows(ctx, &user, ability)` / `auth.AuthorizeFor` as free functions (use `user.can` / `.authorize` on an `Authorizable` value).
 - `auth.ModelUsers[U]` embedding to override single queries (Rust: implement the provider).
 - `auth.CheckPassword(r, pw)` as a free function (Rust: `current_password` rule).
 - Listener on an interface type (`laravel.Listen(func(ctx, e Auditable) error)`).
 - `task.Both`, `task.Each`, `task.NewGroup` as named helpers (use `try_join!`, `map`, `spawn`).
-- `mail.AttachURL`; `sms.Normalize` free function.
+- `sms.Normalize` free function.
 - Go-style `laravel.slack.action` framework job name.
 
 NOT FOUND in Go (present in Rust):
 - `PasswordHash`, `RememberToken`, `Password` newtypes (compile-time redaction).
 - Policy `before` hook; `Access` value type; `Option<&User>` guest param (Go uses `GuestAbility`).
 - `#[validate(authorize(..))]` attribute on inputs.
-- `#[derive(MustVerifyEmail)]`, `has_verified_email()`.
-- `request.authenticated()` (bool without type).
+- `#[derive(MustVerifyEmail)]` (Go: write the two methods).
 - `cache::decrement` (Go uses a negative `Increment`).
 - `task::spawn_blocking`; `mail::to(..).send_background(..)`; `event.dispatch_background()`.
 - `#[event(broadcast(..))]` declarative channels and `#[event(rename/skip)]`.
