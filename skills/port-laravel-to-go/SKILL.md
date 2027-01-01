@@ -243,8 +243,9 @@ Each step should build (`go build ./...`, `go vet ./...`) before the next one st
      finds anyone's record. PHP scopes a custom key (`/users/{user}/posts/{post:slug}`),
      `scopeBindings()` on the route or its group, and a resource with `->scoped()`, even with a
      plain `{post}`. It doesn't scope any other plain `{post}`, nor anything under
-     `withoutScopedBindings()`. Use `model.Related[models.Post](&user).FromRoute(r)` for the
-     scoped ones, and test them with another user's record.
+     `withoutScopedBindings()`; a route's own setting wins over its group's. Use
+     `model.Related[models.Post](&user).FromRoute(r)` for the scoped ones, and test them with
+     another user's record.
 9. **Middleware**: struct values, not string aliases. PHP `terminate()` →
    `r.AfterResponse` (not `laravel.OnFinish`, which runs before the response is sent).
 10. **Views**: Inertia pages copy across; Blade → framework templates.
