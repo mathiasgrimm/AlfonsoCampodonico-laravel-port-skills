@@ -239,9 +239,9 @@ Each step should compile (`cargo build`) before the next one starts.
   applies each mutant (`file`, `old`, `new`, `label`: invert a condition, drop a filter,
   loosen a policy), runs the tests and restores the file. Every mutant should be
   `KILLED`; `NO-BUILD` is not a survivor, rewrite it. `UNCLEAR` means the command
-  failed but no test did: read the output it prints. Keep `--no-fail-fast`: plain
-  `cargo test` stops at the first failing test binary and under-reports. A ported test
-  that can't fail proves nothing.
+  failed, but its output doesn't show that a test did: read what it prints. Keep
+  `--no-fail-fast`: plain `cargo test` stops at the first failing test binary and
+  under-reports. A ported test that can't fail proves nothing.
 - **Side-by-side replay**: required for any app with API clients; it's the only check
   that catches byte-level JSON differences. The skill ships a harness in
   `scripts/parity/`, in-process on both sides, so it needs no servers or ports:

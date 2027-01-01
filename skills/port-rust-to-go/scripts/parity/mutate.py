@@ -14,12 +14,13 @@ SIGHUP stop the tests and restore the file too. SIGKILL can't be handled: after 
 the file yourself. `old` is matched as is, so a CRLF file needs "\\r\\n" in it.
 
 Verdicts:
-  KILLED <tests>  the command failed with test failures; lists the failing tests
+  KILLED <tests>  a test failed: the output names it, or has Rust's "test result: FAILED"
   SURVIVED        the command passed: no test covers this behaviour (or the mutant is
                   equivalent; say which in the report)
-  NO-BUILD        the mutant didn't compile. It is NOT a survivor: rewrite it so it compiles.
-  UNCLEAR         the command failed, but nothing shows that a test did; prints the end of
-                  its output. Find out why before you count it as anything.
+  NO-BUILD        the mutant, or a doctest that uses it, didn't compile. It is NOT a survivor:
+                  rewrite it so it compiles.
+  UNCLEAR         the command failed, but its output doesn't show that a test did, such as a Go
+                  timeout or an exit in TestMain. Prints the end of the output: read it to decide.
   SKIPPED         the mutant was not applied: `old` is missing or not unique, or equals `new`
 Exit 1 when the list is empty, the unmutated command fails, or any mutant isn't KILLED.
 """
@@ -37,12 +38,16 @@ command = sys.argv[3:]
 
 # Go: "--- FAIL: TestX". Rust: "test tests::x ... FAILED", or "tests::x --- FAILED" with --quiet.
 NAME_RE = re.compile(r"--- FAIL: (\S+)|^test (\S+) \.\.\. FAILED|^(\S.*) --- FAILED$", re.M)
-# A failure without a name. Go prints "FAIL<tab>package" for a panic or a timeout as well.
-# With `go test -json` the same lines are in the "Output" field.
-GO_FAIL = r'^(?:\{.*"Output":")?FAIL(?:\t|\\t)\S+'
-FAIL_RE = re.compile(GO_FAIL + r"|^test result: FAILED", re.M)
+# Go's "FAIL<tab>package" is no proof: it also prints that when no test ran.
+FAIL_RE = re.compile(r"^test result: FAILED", re.M)
 # Whole tool lines only, so a test that talks about build failures doesn't match.
-BUILD_RE = re.compile(GO_FAIL + r" \[(?:build|setup) failed\]|^error: could not compile `[^`]+` \(", re.M)
+# Go (with -json the line is in the "Output" field), cargo, and rustdoc for a doctest.
+BUILD_RE = re.compile(
+    r'^(?:\{.*"Output":")?FAIL(?:\t|\\t)\S+ \[(?:build|setup) failed\]'
+    r"|^error: could not compile `[^`]+` \("
+    r"|^Couldn't compile the test\.$",
+    re.M,
+)
 
 stopped = 0  # the signal that asked us to stop
 tests = None  # the running test command
@@ -81,7 +86,16 @@ def run_command():
         sys.exit(f"can't run the test command: {error}")
     if stopped:  # the signal came before `tests` was set
         kill_tests()
-    output = re.sub(r"\x1b\[[0-9;]*m", "", "".join(tests.communicate()))
+    while True:
+        try:
+            output = "".join(tests.communicate(timeout=0.5))
+            break
+        except subprocess.TimeoutExpired:
+            # A helper that left the process group can hold the pipes open. Don't wait for it.
+            if stopped:
+                tests.wait()
+                return "UNCLEAR", "(stopped)", ""
+    output = re.sub(r"\x1b\[[0-9;]*m", "", output)
     names = sorted({"".join(groups) for groups in NAME_RE.findall(output)})
     exit_code = f"exit {tests.returncode}"
     if BUILD_RE.search(output):  # first: other packages may still run, and fail
@@ -91,7 +105,7 @@ def run_command():
     if FAIL_RE.search(output):
         return "KILLED", f"({exit_code}, no test names parsed)", output
     if tests.returncode != 0:
-        return "UNCLEAR", f"({exit_code}, no test failure in the output)", output
+        return "UNCLEAR", f"({exit_code}, the output shows no failed test)", output
     return "SURVIVED", "", output
 
 
@@ -109,6 +123,7 @@ if verdict != "SURVIVED":
 
 bad = 0
 for m in mutants:
+    exit_if_stopped()
     path, old, new = m["file"], m["old"].encode(), m["new"].encode()
     label = m.get("label", f"{path}: {m['old'][:30]}")
     with open(path, "rb") as file:
@@ -132,4 +147,5 @@ for m in mutants:
         print(output[-2000:])
     bad += verdict != "KILLED"
 
+exit_if_stopped()
 sys.exit(1 if bad else 0)
