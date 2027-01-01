@@ -9,9 +9,9 @@
 //   PARITY_AUTH_SCHEME  prefix for the Authorization header (default "Bearer"; RealWorld uses "Token")
 //   PARITY_ENV          comma-separated KEY=VALUE pairs applied before boot, e.g.
 //                       "DB_CONNECTION=sqlite,DB_DATABASE=/abs/php.sqlite".
-//                       DB_DATABASE is required, and DB_HOST too if it's on a server.
+//                       DB_DATABASE is required, and on a server DB_HOST and DB_PORT too.
 // Point the PHP app at a COPY of the fixture database; the port's replay gets its own copy.
-// It stops before the first request if the app would use another database.
+// It stops before a request for which the app would use another database.
 
 [$_, $appDir, $requestsFile] = $argv;
 $tokensFile = $argv[3] ?? null;
@@ -28,12 +28,12 @@ foreach (json_decode(file_get_contents($requestsFile)) as $r) {
     $r = (array) $r;
     // A fresh application per request, like PHP-FPM, so no state leaks between requests.
     $app = require "$appDir/bootstrap/app.php";
-    $kernel = $app->make(Illuminate\Contracts\Http\Kernel::class);
     $server = ['HTTP_ACCEPT' => 'application/json', 'CONTENT_TYPE' => 'application/json'];
     if (isset($r['as'])) $server['HTTP_AUTHORIZATION'] = "$scheme " . $tokens[(string) $r['as']];
     foreach ($r['h'] ?? [] as $k => $v) $server['HTTP_' . strtoupper(str_replace('-', '_', $k))] = $sub($v);
     $content = array_key_exists('b', $r) ? $sub(json_encode($r['b'], JSON_PRESERVE_ZERO_FRACTION | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)) : null;
     $request = Illuminate\Http\Request::create($sub($r['u']), $r['m'], [], [], [], $server, $content);
+    $kernel = bootOnCopy($app, $request, $env);
     $response = $kernel->handle($request);
     $out[] = [
         'req' => $r['m'] . ' ' . $r['u'] . (isset($r['as']) ? ' as ' . $r['as'] : ''),

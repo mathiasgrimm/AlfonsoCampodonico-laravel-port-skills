@@ -25,10 +25,10 @@ return new class {
     private $content;
 
     public function make() { return $this; }
+    public function instance() {}
     public function bootstrap() {}
     public function connection() { return $this; }
-    public function getDatabaseName() { return '/copy.sqlite'; }
-    public function getConfig() { return null; }
+    public function getConfig($key) { return $key === 'database' ? '/copy.sqlite' : null; }
     public function handle($content) { $this->content = $content; $this->headers = $this; return $this; }
     public function get() { return 'application/json'; }
     public function getStatusCode() { return 200; }

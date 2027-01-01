@@ -1,6 +1,6 @@
 <?php
-// Loaded by replay.php and token_check.php: sets up the PHP app in $appDir, and stops unless it
-// uses the database that PARITY_ENV names.
+// Loaded by replay.php and token_check.php: sets the variables for the PHP app in $appDir, and
+// bootOnCopy() stops unless the app uses the database that PARITY_ENV names.
 
 $env = [
     // A cached config would ignore every variable here.
@@ -16,17 +16,15 @@ $env = [
     'BROADCAST_DRIVER' => 'log',
     'CACHE_STORE' => 'array',
     'CACHE_DRIVER' => 'array',
-    // A URL beats DB_DATABASE. Laravel 10 and older read DATABASE_URL.
+    // A URL beats the other DB_ variables, and a socket beats the host. Laravel 10 and older read
+    // DATABASE_URL.
     'DB_URL' => '',
     'DATABASE_URL' => '',
+    'DB_SOCKET' => '',
 ];
 foreach (array_filter(explode(',', getenv('PARITY_ENV') ?: '')) as $pair) {
     [$k, $v] = explode('=', $pair, 2) + [1 => ''];
     $env[trim($k)] = $v;
-}
-if (($env['DB_DATABASE'] ?? '') === '') {
-    fwrite(STDERR, "PARITY_ENV must set DB_DATABASE to a copy of the database.\n");
-    exit(1);
 }
 // Laravel reads $_SERVER and $_ENV before getenv().
 foreach ($env as $k => $v) {
@@ -39,13 +37,20 @@ require "$appDir/vendor/autoload.php";
 @class_exists(Illuminate\Session\ArraySessionHandler::class);
 error_reporting(E_ALL & ~E_DEPRECATED);
 
-// The console kernel: with the HTTP kernel, a provider that uses URLs fails without a request.
-$app = require "$appDir/bootstrap/app.php";
-$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
-$db = $app->make('db')->connection();
-$host = implode(',', (array) $db->getConfig('host'));
-if ($db->getDatabaseName() !== $env['DB_DATABASE'] || ($host !== '' && $host !== ($env['DB_HOST'] ?? ''))) {
-    fwrite(STDERR, "The app would use the database {$db->getDatabaseName()}" . ($host === '' ? '' : " on $host")
-        . ", not the copy in PARITY_ENV (DB_DATABASE, and DB_HOST on a server).\n");
-    exit(1);
+/** Boots the app for this request, as the kernel's handle() does, and checks its database. */
+function bootOnCopy($app, $request, array $env)
+{
+    $app->instance('request', $request);
+    $kernel = $app->make(Illuminate\Contracts\Http\Kernel::class);
+    $kernel->bootstrap();
+    $db = $app->make('db')->connection();
+    foreach (['database' => 'DB_DATABASE', 'host' => 'DB_HOST', 'port' => 'DB_PORT', 'unix_socket' => 'DB_SOCKET'] as $key => $name) {
+        $used = implode(',', (array) ($db->getConfig("connect_via_$key") ?? $db->getConfig($key)));
+        $wanted = $env[$name] ?? '';
+        if ($used !== $wanted) {
+            fwrite(STDERR, "The app would use the $key '$used', but PARITY_ENV has $name='$wanted'. Set it to the copy's.\n");
+            exit(1);
+        }
+    }
+    return $kernel;
 }
