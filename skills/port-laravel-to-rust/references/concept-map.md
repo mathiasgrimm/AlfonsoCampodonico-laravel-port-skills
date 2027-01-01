@@ -15,7 +15,7 @@ Read this before you run `migrate` on a database that PHP created. The Rust app 
 Don't drop or change PHP's tables. Give the framework its own, next to them:
 
 1. In `.env`: `SESSION_TABLE=app_sessions`, `DB_CACHE_TABLE=app_cache`, `DB_CACHE_LOCK_TABLE=app_cache_locks`, `DB_QUEUE_TABLE=app_jobs`, `DB_QUEUE_FAILED_TABLE=app_failed_jobs`.
-2. The batch tables have no variable. Set them in `src/config/queue.rs`:
+2. The batch tables have no variable. Set them in `src/config/queue.rs`, and add `mod queue;` to `src/config/mod.rs`: without that line the file is skipped without a warning.
 ```rust
 use laravel::config::queue::{DatabaseBatches, Queue};
 use laravel::config::{self, Env};
@@ -29,7 +29,7 @@ fn queue(env: &Env) -> Queue {
 3. Keep the skeleton's three migration files and their names, but replace each macro with the written-out migration from `session.md`, `cache.md` and `queues.md`, with the `app_` table names.
 4. Try it on a copy of the production data first: `migrate:status` lists PHP's own framework migrations as "ran, not registered" and the three as pending, `migrate` runs the three, and a dump before and after differs only by the new tables and three rows in `migrations`.
 
-Without the database drivers it's simpler: set the session, cache and queue drivers to something else and delete the three migrations.
+You can delete the sessions or cache migration if that driver isn't `database`. The jobs migration and its `app_*` names stay on any queue driver: batches are always stored in the database, and failed jobs too, except on `cloud`. Leaving them on PHP's `failed_jobs` loses them, because its columns don't fit. To store no failed jobs at all, set `FailedJobs::Discard`, if the user agrees.
 
 Other tables with the same name in both frameworks: `features` (`DB_FEATURE_TABLE`), `personal_access_tokens` (see the next section), and `agent_conversations` and `agent_conversation_messages` of the AI SDK.
 
@@ -40,7 +40,7 @@ Tested with SQLite and PostgreSQL, on a seeded Laravel 13.50 database; PHP's `mi
 Rust's personal access tokens are not Sanctum's. The table has the same name, `personal_access_tokens`, with other columns (`user_id` and `scopes` instead of `tokenable_type`, `tokenable_id` and `abilities`), and the token string has another format. The built-in guard rejects every token PHP issued.
 
 - **Tokens that must keep working:** leave PHP's table alone and read it with a custom guard. Don't call `auth.tokens()` and don't add `laravel::auth::tokens_table!()`: the table name can't be configured, so the migration would fail on PHP's table.
-- **No live tokens, or every client can get a new one:** use the built-in tokens (see "Authentication"). PHP's table must first make room for the new one. Once PHP no longer runs, rename it in a migration that comes before `tokens_table!()`, and rename its index too: on SQLite and PostgreSQL the index keeps its name and blocks the new one (`index personal_access_tokens_expires_at_index already exists`).
+- **No live tokens, or every client can get a new one:** use the built-in tokens (see "Authentication"). PHP's table must first make room for the new one. It's the user's table, so ask first. Once PHP no longer runs, rename it in a migration that comes before `tokens_table!()`, and rename its index too: on SQLite and PostgreSQL the index keeps its name and blocks the new one (`index personal_access_tokens_expires_at_index already exists`).
 
 ```rust
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
@@ -119,7 +119,7 @@ impl RequestGuard for SanctumTokens {
 
         db::table("personal_access_tokens")
             .filter(col("id").eq(token.id))
-            .update(values! { last_used_at: laravel::now() })
+            .update(values! { last_used_at: laravel::now(), updated_at: laravel::now() })
             .await?;
         let abilities = serde_json::from_str(token.abilities.as_deref().unwrap_or("[]"))?;
         request.extensions_mut().insert(Abilities(abilities));
@@ -132,11 +132,26 @@ impl RequestGuard for SanctumTokens {
 Put `.middleware(Authenticate::via::<SanctumTokens>())` on the routes, and read abilities with `request.extension::<Abilities>()`. Then check what your PHP app uses beyond this:
 
 - `expiration` in `config/sanctum.php` also ends tokens by `created_at`; the guard above reads only `expires_at`.
-- Routes that SPA cookies may use too: chain `.or_session()`.
-- Another token model, `tokenable` type or morph map name: change the query.
-- Issuing tokens: insert the same row with `token: hex::encode(Sha256::digest(&secret))`, where `secret` is `laravel::str::random(48)`, and return `{id}|{secret}`.
+- Routes that SPA cookies may use too: turn on `middleware.stateful_api()` and add the guard below with `Authenticate::via::<SanctumTokens>().or::<SessionUser>()`. Don't chain `.or_session()` there: `stateful_api` starts no session for a request with an `Authorization` header, and the route then answers 500. For a session login `request.extension::<Abilities>()` is `None`: everything is allowed, as in Sanctum.
 
-Tested: a token from PHP works in Rust and its `last_used_at` is updated, and a wrong one gets a 401 (SQLite and PostgreSQL); a PHP token without its `{id}|` works as in PHP, a token issued by Rust works in both, and an expired one gets a 401 (SQLite). The rename was tested on SQLite and PostgreSQL, not on MySQL.
+```rust
+/// The user of the browser session, on routes that accept tokens too.
+#[singleton]
+pub struct SessionUser;
+
+impl RequestGuard for SessionUser {
+    type User = User;
+
+    async fn user(&self, request: &mut Request) -> laravel::Result<Option<User>> {
+        request.user().await
+    }
+}
+```
+
+- Another token model, `tokenable` type or morph map name: change the query.
+- Issuing tokens: insert the same row with `token: hex::encode(Sha256::digest(&secret))`, where `secret` is `laravel::str::random(48)` after the `token_prefix` from `config/sanctum.php`, if it's set, and return `{id}|{secret}`.
+
+Tested: a token from PHP works in Rust and its `last_used_at` is updated, and a wrong one gets a 401 (SQLite and PostgreSQL); a PHP token without its `{id}|` works as in PHP, a token issued by Rust works in both, and an expired one gets a 401 (SQLite). With `SessionUser`, a PHP token and a browser session both get a 200 on the same route, and a request with neither a 401 (SQLite). The rename was tested on SQLite and PostgreSQL, not on MySQL.
 
 ## Addenda from trial ports
 
@@ -1013,7 +1028,7 @@ let id: Uuid = str::uuid();
 let ordered: Uuid = str::uuid7();
 let ulid: Ulid = str::ulid();     // laravel::str::Ulid
 ```
-- **ULIDs are lowercase** and a `Ulid` binds as lowercase text, the same as Laravel's `Str::ulid()` in `HasUlids`. Rows with uppercase ids stop matching on PostgreSQL and SQLite: `UPDATE .. SET id = lower(id)` with every foreign key.
+- **ULIDs are lowercase** and a `Ulid` binds as lowercase text, as PHP's `HasUlids` keys are. PHP's `Str::ulid()` is uppercase, so the values it stored stop matching on PostgreSQL and SQLite: lowercase them, with every foreign key, or compare without case.
 - **Gotchas:** methods are on `&str`/`String` via `Str` trait (no `Str::` static calls, no fluent `Str::of()`/`Stringable`). Unicode-char based lengths. Slicing methods borrow, transforming methods allocate.
 - **Collections:** no `Collection`/`collect()` type — use Rust `Vec` + iterators (`iter().map().filter().collect()`); grep `Collection` in src/crates: 0 public types; `Arr::`: 0 hits.
 
@@ -3253,7 +3268,7 @@ RateLimiter::tooManyAttempts($throttleKey, 5)   // LoginRequest of the starter k
 ```
 ```rust
 // built in: five attempts per minute per login and client network, 429 for JSON, a field error for browsers
-auth.attempt(&form.email, &form.password).throttle(Limit::per_minute(3)).await?;   // also .by(..)
+auth.attempt(&form.email, &form.password).throttle(Limit::per_minute(3)).await?;
 ```
 ```php
 if (! Auth::validate($creds)) { throw ValidationException::withMessages(['email' => '...']); }
@@ -3308,7 +3323,7 @@ Auth::logoutOtherDevices($request->password); Auth::logoutCurrentDevice(); Auth:
 ```rust
 auth.logout_other_devices(&form.password).await?;   // wrong password = field error on `password`
 auth.logout_current_device().await?;
-auth.via_remember();
+auth.via_remember().await?;                         // bool
 auth.update_password(&form.password).await?;        // change the password; also ends the other sessions
 ```
 
@@ -3337,8 +3352,8 @@ use laravel::auth::{Authenticate, PersonalAccessToken, RequireScopes};
 let token = PersonalAccessToken::create(&user, "cli").scopes(["orders:read"]).expires_in(30.days()).await?;
 token.plain_text();                                   // shown once; only its hash is stored
 route.get("/orders", orders::index).middleware(Authenticate).middleware(RequireScopes::all(["orders:read"]));   // ::any
-user.token_can("orders:read"); auth.token();          // Option<PersonalAccessToken>
-PersonalAccessToken::of(&user).await?; PersonalAccessToken::revoke_all(&user).await?; token.revoke().await?;
+user.token_can("orders:read"); auth.token().await?;   // Option<PersonalAccessToken>
+PersonalAccessToken::of(&user).await?; PersonalAccessToken::revoke_all(&user).await?; token.token().revoke().await?;
 schedule.command("auth:prune-tokens").daily();        // sanctum:prune-expired
 app.get("/api/orders").acting_as(&user).with_scopes(["orders:read"]).await.assert_ok();
 ```
@@ -3685,7 +3700,7 @@ token.uses_previous_key(); token.into_inner();                  // re-encryption
 ```
 - Env: `APP_KEY`, `APP_CIPHER` (`AES-256-CBC` default, `AES-128-CBC`, `AES-128-GCM`, `AES-256-GCM`), `APP_PREVIOUS_KEYS` (comma-separated).
 - Column type `text`.
-- **Gotchas:** `Encrypted<T>` not `Serialize`, Debug redacted -> must `#[serde(skip)]`; derefs to inner (`&str` for `Encrypted<String>`); `User::github_token.eq(..)` does not compile (only `is_null()`); undecryptable value on load fails the query naming the column; changing cipher breaks old ciphertext. With the same key and cipher, `encryptString` values and the `encrypted` casts (`encrypted:array` too, as JSON) work in both directions, and `APP_PREVIOUS_KEYS` works (tested). `Crypt::encrypt($v)` serializes with PHP's format, which Rust can't read: re-encrypt those with `encryptString(json_encode($v))` in PHP first.
+- **Gotchas:** `Encrypted<T>` not `Serialize`, Debug redacted -> must `#[serde(skip)]`; derefs to inner (`&str` for `Encrypted<String>`); `User::github_token.eq(..)` does not compile (only `is_null()`); undecryptable value on load fails the query naming the column; changing cipher breaks old ciphertext. With the same key and cipher, `encryptString` values and the `encrypted` casts (`encrypted:array` too, as JSON) work in both directions, and `APP_PREVIOUS_KEYS` works (tested). `Crypt::encrypt($v)` values are PHP-serialized: `crypt::decrypt` fails on them, but `crypt::decrypt_string` returns the serialized text, such as `a:1:{s:1:"a";i:1;}` (tested). Read them that way, parse the text, and leave the stored values alone: PHP's `Crypt::decrypt` can't read what `encryptString` writes. Rewriting them is the user's decision, after PHP is retired.
 - **NOT FOUND:** `DecryptException` type (errors are `laravel::Result`); `Crypt::encrypt($v, serialize: false)` (n/a).
 
 ## Cache  (docs: cache.md)

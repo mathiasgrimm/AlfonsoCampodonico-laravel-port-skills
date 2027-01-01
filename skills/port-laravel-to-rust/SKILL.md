@@ -158,7 +158,8 @@ Then do the Inertia v3 bump above.
 
 **API-only apps.** Remove the whole frontend: `resources/` (keep `views/` only if
 mail templates need it), `package.json`, Vite and `tsconfig`, the Inertia middleware,
-web routes, and the session guard if nothing uses sessions. Keep `public/favicon.ico`.
+web routes, and the session guard if nothing uses sessions. Built-in tokens count as use:
+`auth.tokens()` needs `auth.session::<Users>()` to find the user. Keep `public/favicon.ico`.
 Register the API routes with the same prefix (`/api`) and middleware group.
 
 Check the skeleton's shared Inertia props too: it shares keys (such as `status`) that
@@ -169,8 +170,10 @@ Pick the database feature in `Cargo.toml` (`database-postgres`, `database-mysql`
 `src/config/database.rs` to match. Copy the relevant `.env` keys. Keep the PHP app's
 `APP_KEY`, `APP_CIPHER` and `APP_PREVIOUS_KEYS`: bcrypt passwords,
 `encrypted` columns and values from `Crypt::encryptString` then work in both apps (tested).
-Sessions and remember-me cookies don't carry over, so users must sign in again; values
-from `Crypt::encrypt`, which PHP serializes, need converting (see "Encryption" in the map).
+Sessions and remember-me cookies don't carry over, so users must sign in again. Argon2
+hashes don't work: those users need a password reset, or a verifier of your own. Values
+from `Crypt::encrypt` are PHP-serialized: leave them as they are and parse them (see
+"Encryption" in the map).
 The library is always named `app`, so imports start with `app::`.
 
 ### 4. Port in dependency order
@@ -194,10 +197,12 @@ Each step should compile (`cargo build`) before the next one starts.
    keep the PHP file names, so they count as run. The skeleton's sessions, cache and
    jobs migrations have other names than PHP's: they are not skipped, and `migrate`
    fails with `table sessions already exists`. Don't drop PHP's tables to get past
-   that. Either give the framework its own tables (`app_sessions`, `app_cache`,
-   `app_jobs`, ...) next to PHP's, or use drivers without tables and delete the three
-   migrations. The steps are in "Existing databases", the first section of the concept
+   that. Give the framework its own tables (`app_sessions`, `app_cache`, `app_jobs`, ...)
+   next to PHP's, with a Redis or SQS queue too: failed jobs and batches still use the
+   database. The steps are in "Existing databases", the first section of the concept
    map. Run them on a copy of the production data and compare a dump before and after.
+   If the PHP app's `app.timezone` isn't UTC, ask the user before you go on: Rust reads
+   stored times as UTC, so all of them are shifted, token expiry included.
    On SQLite
    the framework writes RFC 3339 timestamps (`2026-12-01T23:58:36+00:00`) where PHP
    wrote `2026-12-01 23:58:37`. It reads both, but text sorting and comparison across a
@@ -259,9 +264,9 @@ Each step should compile (`cargo build`) before the next one starts.
      itself on every run.
   2. Write `requests.json`: every endpoint, including the error paths (validation, 401,
      403, 404, 405, unknown route), signed-in and anonymous calls, and Unicode and HTML
-     in inputs. Give `POST`/`PUT`/`DELETE` requests to web routes the header
+     in inputs. Give `POST`/`PUT`/`PATCH`/`DELETE` requests to web routes the header
      `"h":{"Sec-Fetch-Site":"same-origin"}`: PHP answers 419 without it, while Rust's
-     test mode skips the CSRF check. Check CSRF itself against a running server.
+     test client always sends it. Check CSRF itself against a running server.
   3. Run `php -d display_errors=stderr scripts/parity/replay.php <php-app> requests.json tokens.json > php.json`.
      Set `PARITY_ENV` to point the PHP app at its copy of the database, and
      `PARITY_AUTH_SCHEME` for the token prefix.
