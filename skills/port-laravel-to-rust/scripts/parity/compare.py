@@ -8,14 +8,16 @@ the replay scripts (replay.php, replay_test.go, replay_test.rs). Works for any p
 PHP vs Rust, Go vs Rust.
 
 Byte-level comparison is the default, because API clients see bytes. Each difference is labelled:
+  REQUEST     the files hold different requests at this position, so nothing was compared
   STATUS      status codes differ
-  TYPE        Content-Type differs (only checked when both files record it)
+  TYPE        Content-Type differs (only checked when both files record it; null and ""
+              both mean the response had no Content-Type)
   BYTES-ONLY  same decoded JSON, different bytes (escaping, key order, whitespace)
   BODY        different content
 Masks normalise volatile values on both sides before comparing (issued tokens, "now"
 timestamps), e.g.  --mask '"token":"[^"]+"="token":"<token>"'
 Check what you masked separately (token cross-validation, a format regex), or it isn't checked.
-Exit code 1 when anything differs.
+Exit code 1 when anything differs, when the request counts differ, or when a file is empty.
 """
 import json
 import re
@@ -35,8 +37,11 @@ while i < len(args):
     else:
         sys.exit(f"unknown argument: {args[i]}")
 
-left = json.load(open(left_path))
-right = json.load(open(right_path))
+# The Go template writes `null` when it replayed no requests.
+left = json.load(open(left_path)) or []
+right = json.load(open(right_path)) or []
+if not left or not right:
+    sys.exit(f"nothing to compare: source {len(left)} requests, port {len(right)}")
 if len(left) != len(right):
     print(f"request count differs: source {len(left)} port {len(right)}")
 
@@ -47,10 +52,19 @@ def norm(body):
     return body
 
 
-diffs = 0
+def content_type(result):
+    # replay.php writes null for a missing header, the Go and Rust templates write "".
+    return (result["content_type"] or "") if "content_type" in result else None
+
+
+diffs = abs(len(left) - len(right))
 for index, (a, b) in enumerate(zip(left, right)):
+    if a["req"] != b["req"]:
+        diffs += 1
+        print(f"#{index} REQUEST source {a['req']!r} port {b['req']!r}")
+        continue
     ab, bb = norm(a["body"]), norm(b["body"])
-    ta, tb = a.get("content_type"), b.get("content_type")
+    ta, tb = content_type(a), content_type(b)
     type_differs = ta is not None and tb is not None and ta != tb
     if a["status"] == b["status"] and ab == bb and not type_differs:
         continue
