@@ -12,7 +12,6 @@ version numbers reach the issue.
 """
 import fnmatch
 import functools
-import http.client
 import io
 import json
 import re
@@ -51,9 +50,9 @@ GAPS = {
     r"argon2id": "Hashing",
 }
 
-# `rust:crate/laravel-rust/src/serve.rs` `run`, `Server`; go:docs/urls.md #signed-urls
+# `rust:crate/laravel-rust/src/serve.rs` `run` (the loop), `Server`; go:docs/urls.md #signed-urls
 CITATION = re.compile(r'(go|rust):(docs|src|app|crate/[\w-]+)/([\w./*-]*)(?![\w<{])`?'
-                      r'((?:,? ?(?:`\w+(?:\(\))?`|#[\w-]+))*)')
+                      r'((?:(?:\):| \([^()\n]*\),)?,? ?(?:`\w+(?:\(\))?`|#[\w-]+))*)')
 # (docs: session.md, cache.md#locks; source session/*.go; skeleton package.json)
 POINTER = re.compile(r"\(docs: ([^)]*)\)")
 
@@ -93,10 +92,6 @@ def from_crates(answer):
     return [release["vers"] for release in releases if not release["yanked"]]
 
 
-def from_go_proxy(answer):
-    return answer.decode().split()
-
-
 def from_git_tags(answer):
     return re.findall(r"refs/tags/(\S+)", answer.decode())
 
@@ -104,7 +99,7 @@ def from_git_tags(answer):
 REGISTRIES = {
     "laravel": ("https://repo.packagist.org/p2/laravel/framework.json", from_packagist),
     "rust": (crate_index("laravel-rust"), from_crates),
-    "go": ("https://proxy.golang.org/go.laravel.com/@v/list", from_go_proxy),
+    "go": ("https://github.com/laravel/go-framework.git/info/refs?service=git-upload-pack", from_git_tags),
     "rust app": ("https://github.com/laravel/rust.git/info/refs?service=git-upload-pack", from_git_tags),
     "go app": ("https://github.com/laravel/go.git/info/refs?service=git-upload-pack", from_git_tags),
 }
@@ -124,8 +119,11 @@ def releases(package):
 
 @functools.cache
 def source(package):
-    """{path: text} of a package's newest release."""
-    version = dotted(releases(package)[-1])
+    """{path: text} of a package's newest release. Empty for a crate that the newest Laravel for Rust dropped."""
+    newest = releases("rust" if package.startswith("laravel-rust") else package)[-1]
+    if package.startswith("laravel-rust-") and newest not in releases(package):
+        return {}
+    version = dotted(newest)
     repo = {"go": "go-framework", "go app": "go", "rust app": "rust"}.get(package)
     url = (f"https://codeload.github.com/laravel/{repo}/tar.gz/refs/tags/v{version}" if repo
            else f"https://static.crates.io/crates/{package}/{package}-{version}.crate")
@@ -153,7 +151,7 @@ def newer_releases(checked):
     found = {"Major": [], "Minor": [], "Patch": []}
     for product, (name, notes) in PRODUCTS.items():
         ours, known = checked[product], releases(product)
-        if known[-1] < ours:
+        if known[-1] < ours and not product.endswith(" app"):  # a skeleton can lag behind its framework
             raise Unusable(f"the newest {name} is said to be {dotted(known[-1])}, but we checked {dotted(ours)}")
         for level, same in (("Major", 0), ("Minor", 1), ("Patch", 2)):
             links = [f"[{dotted(v)}]({notes.format(dotted(v))})" for v in known
@@ -173,7 +171,7 @@ def citations(skill, text):
                 files = re.findall(r"[\w*./-]+\.(?:md|go|rs|ts|json|html)\b(?:#[\w-]+)?", part)
                 text += "".join(f"\n{language}:{root}/{file}" for file in files)
     for language, root, path, names in CITATION.findall(text):
-        yield language, root, path.rstrip("."), re.findall(r"#?[\w-]+", names)
+        yield language, root, path.rstrip("."), re.findall(r"#?[\w-]+", re.sub(r" \([^()]*\)", "", names))
 
 
 def lookup(language, root, path):
@@ -203,8 +201,8 @@ def broken_citations(skills):
     lines = []
     for (language, root, path, name), where in cited.items():
         text = lookup(language, root, path)
-        found = text is not None and (
-            f'name="{name[1:]}"' in text if name.startswith("#") else re.search(rf"\b{name}\b", text))
+        found = text is not None and (not name or (
+            f'name="{name[1:]}"' in text if name.startswith("#") else re.search(rf"\b{name}\b", text)))
         if not found:
             what = f"`{name}` in " if name and text is not None else ""
             lines.append(f"- {what}`{language}:{root}/{path}` ({', '.join(sorted(where))})")
@@ -214,8 +212,9 @@ def broken_citations(skills):
 def arrived_features():
     lines = []
     for language in ("go", "rust"):
+        docs = lookup(language, "docs", "") or ""
         for pattern, section in GAPS.items():
-            if re.search(pattern, lookup(language, "docs", ""), re.I):
+            if re.search(pattern, docs, re.I):
                 lines.append(f"- `{pattern}`: see \"{section}\" in `port-laravel-to-{language}`")
     return lines
 
@@ -224,7 +223,7 @@ def report(root):
     """The text of the issue, or None when all is well."""
     sections = newer_releases(checked_versions(json.loads((root / "versions.json").read_text())))
     sections["Cited by a skill, but gone from the newest release"] = broken_citations(root / "skills")
-    sections["Called missing by a skill, but now in the docs"] = arrived_features()
+    sections["Called missing by a skill, but now mentioned in the docs"] = arrived_features()
     text = ""
     for title, lines in sections.items():
         if lines:

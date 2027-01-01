@@ -40,7 +40,7 @@ class CheckTest(unittest.TestCase):
         self.web = {
             "packagist": self.packagist("v13.50.0"),
             "index.crates.io": b'{"vers": "0.7.0", "yanked": false}\n',
-            "proxy.golang.org": b"v0.7.0\nv0.6.0\n",
+            "go-framework.git": tags,
             "laravel/rust.git": tags,
             "laravel/go.git": tags,
             "static.crates.io": archive({"docs/queues.md": '<a name="job-names"></a>', "src/serve.rs": "fn serve() {}"}),
@@ -57,7 +57,7 @@ class CheckTest(unittest.TestCase):
         (folder / "map.md").write_text(text)
 
     def run_check(self, expected_code):
-        """Run with --issue on a repo without issues. Returns the text and the calls that write."""
+        """Run with --issue on a repo without issues. Returns the text and the calls to GitHub."""
         def fetch(url):
             answer = next(answer for part, answer in self.web.items() if part in url)
             if isinstance(answer, Exception):
@@ -69,29 +69,30 @@ class CheckTest(unittest.TestCase):
         with mock.patch.multiple(check, ROOT=self.root, fetch=fetch, github=github), \
                 mock.patch("sys.argv", ["check_versions.py", "--issue"]), contextlib.redirect_stdout(output):
             self.assertEqual(check.main(), expected_code, output.getvalue())
-        return output.getvalue(), [call for call in github.mock_calls if "POST" in call.args]
+        return output.getvalue(), github.mock_calls
 
     def test_a_newer_patch_is_drift(self):
         self.web["packagist"] = self.packagist("v13.50.1", "v13.50.0")
-        text, writes = self.run_check(1)
+        text, calls = self.run_check(1)
         self.assertIn("## Patch\n\n- Laravel PHP, checked against 13.50.0: [13.50.1]", text)
-        self.assertEqual(len(writes), 1)
+        self.assertEqual(calls[-1].args, ("/issues", "POST"))
 
-    def test_an_older_line_and_a_prerelease_are_not_drift(self):
+    def test_an_older_line_a_prerelease_and_a_lagging_skeleton_are_not_drift(self):
         self.web["packagist"] = self.packagist("v14.0.0-beta.1", "v12.99.0", "v13.50.0")
+        self.web["laravel/go.git"] = b"003e1f0c refs/tags/v0.6.0\n"
         self.run_check(0)
 
     def test_an_outage_or_nonsense_is_an_error_and_leaves_the_issue_alone(self):
         self.web["packagist"] = self.packagist("v14.0.0", "v13.50.0")  # drift must not hide it
-        for server, answer in (("proxy.golang.org", OSError("down")), ("proxy.golang.org", b"<html>"),
-                               ("proxy.golang.org", b"v0.1.0\n"), ("static.crates.io", archive({}))):
+        for server, answer in (("go-framework.git", OSError("down")), ("go-framework.git", b"<html>"),
+                               ("go-framework.git", b"refs/tags/v0.1.0\n"), ("static.crates.io", archive({}))):
             with self.subTest(server=server, answer=answer), mock.patch.dict(self.web, {server: answer}):
                 check.releases.cache_clear()
                 check.source.cache_clear()
-                text, writes = self.run_check(2)
+                text, calls = self.run_check(2)
                 self.assertIn("Couldn't check", text)
                 self.assertNotIn("14.0.0", text)
-                self.assertEqual(writes, [])
+                self.assertEqual(calls, [])
 
     def test_citations_that_are_gone_are_found(self):
         self.skill("# Queues (docs: queues.md, gone.md)\n"
@@ -104,6 +105,12 @@ class CheckTest(unittest.TestCase):
             "- `rust:crate/laravel-rust/src/gone.rs` (port-laravel-to-rust)",
             "- `rust:docs/gone.md` (port-laravel-to-rust)",
         ])
+
+    def test_a_crate_that_the_newest_release_dropped_is_gone(self):
+        self.web = {"laravel-rust-mail": b'{"vers": "0.6.0", "yanked": false}\n'} | self.web
+        self.skill("`rust:crate/laravel-rust-mail/src/serve.rs` `serve`")
+        text, _ = self.run_check(1)
+        self.assertIn("- `rust:crate/laravel-rust-mail/src/serve.rs` (", text)
 
     def test_a_feature_called_missing_that_arrived_is_found(self):
         self.web["codeload"] = archive({"docs/models.md": "models.User.WithTrashed()"})
