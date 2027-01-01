@@ -11,6 +11,7 @@ SHARED = {
     "scripts/parity/routes.py": ALL,
     "scripts/parity/replay_test.go": ("port-laravel-to-go", *GO_RUST),
     "scripts/parity/replay_test.rs": ("port-laravel-to-rust", *GO_RUST),
+    "scripts/parity/replay.php": ("port-laravel-to-go", "port-laravel-to-rust"),
     "scripts/parity/token_check.php": ("port-laravel-to-go", "port-laravel-to-rust"),
     "scripts/inventory.sh": GO_RUST,
     "references/go-rust-map.md": GO_RUST,

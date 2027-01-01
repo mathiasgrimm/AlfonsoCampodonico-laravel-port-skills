@@ -9,7 +9,7 @@
 //   PARITY_AUTH_SCHEME  prefix for the Authorization header (default "Bearer"; RealWorld uses "Token")
 //   PARITY_ENV          comma-separated KEY=VALUE pairs applied before boot, e.g.
 //                       "DB_CONNECTION=sqlite,DB_DATABASE=/abs/php.sqlite,CACHE_STORE=array"
-// Point the PHP app at a COPY of the fixture database; the Rust replay gets its own copy.
+// Point the PHP app at a COPY of the fixture database; the port's replay gets its own copy.
 
 [$_, $appDir, $requestsFile] = $argv;
 $tokensFile = $argv[3] ?? null;
@@ -32,14 +32,16 @@ $tokens = $tokensFile ? json_decode(file_get_contents($tokensFile), true) : [];
 $sub = fn (string $s) => preg_replace_callback('/\{token:([^}]+)\}/', fn ($m) => $tokens[$m[1]], $s);
 
 $out = [];
-foreach (json_decode(file_get_contents($requestsFile), true) as $r) {
+// Decoded as objects: with arrays, an empty {} in a body would be sent as [].
+foreach (json_decode(file_get_contents($requestsFile)) as $r) {
+    $r = (array) $r;
     // A fresh application per request, like PHP-FPM, so no state leaks between requests.
     $app = require "$appDir/bootstrap/app.php";
     $kernel = $app->make(Illuminate\Contracts\Http\Kernel::class);
     $server = ['HTTP_ACCEPT' => 'application/json', 'CONTENT_TYPE' => 'application/json'];
     if (isset($r['as'])) $server['HTTP_AUTHORIZATION'] = "$scheme " . $tokens[(string) $r['as']];
     foreach ($r['h'] ?? [] as $k => $v) $server['HTTP_' . strtoupper(str_replace('-', '_', $k))] = $sub($v);
-    $content = array_key_exists('b', $r) ? $sub(json_encode($r['b'])) : null;
+    $content = array_key_exists('b', $r) ? $sub(json_encode($r['b'], JSON_PRESERVE_ZERO_FRACTION)) : null;
     $request = Illuminate\Http\Request::create($sub($r['u']), $r['m'], [], [], [], $server, $content);
     $response = $kernel->handle($request);
     $out[] = [
