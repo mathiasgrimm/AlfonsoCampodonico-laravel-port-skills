@@ -31,6 +31,8 @@ fn parity_app() -> Application {
     let mut env: Vec<(String, String)> = vec![
         ("APP_ENV".into(), "testing".into()),
         ("APP_DEBUG".into(), "false".into()),
+        // The test client sends APP_URL's host; replay.php sends `localhost`.
+        ("APP_URL".into(), "http://localhost".into()),
         ("APP_KEY".into(), std::env::var("PARITY_APP_KEY").unwrap_or_default()),
         ("DB_CONNECTION".into(), "sqlite".into()),
         ("DATABASE_URL".into(), format!("sqlite://{database}")),
